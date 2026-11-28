@@ -29,7 +29,7 @@ unset _cfg_key _cfg_line _cfg_value
 
 # --- pinned engine build (hashed into the image tag with docker/ and patches/engine/*.patch) ----------------------
 TF_REPO="${TF_REPO:-https://github.com/ashhart/TensorFold.git}"
-TF_REF="${TF_REF:-81de26f649677aa72ae0034d4af6e010cd947038}"
+TF_REF="${TF_REF:-b336654937bfbee9035af9459f77c8d6fc8aebf1}"
 ZIG_VERSION="${ZIG_VERSION:-0.17.0}"
 # sha256 of zig-aarch64-linux-0.17.0.tar.xz (ziglang.org/download/index.json).
 ZIG_SHA256="${ZIG_SHA256:-9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8}"
@@ -95,7 +95,7 @@ SOCKET_IFNAME="${SOCKET_IFNAME:-}"
 PREFILL_REDUCE="${PREFILL_REDUCE:-gather}"
 RING_NCCL_ALGO="${RING_NCCL_ALGO:-Ring}"         # NCCL_ALGO on the ring: Ring sends only to the next rank
 # ROCE_RING=on: the decode and verify all-gathers up to ROCE_MAX_KB a rank as one-shot RDMA writes to both
-# neighbours, each relaying half of a shard to the rank across (engine patch 0108, TF_ROCE_RING=1, TF_ROCE_HCA naming
+# neighbours, each relaying half of a shard to the rank across (TF_ROCE_RING=1, TF_ROCE_HCA naming
 # the device toward the previous rank then the one toward the next); every rank must bring it up or all four fall
 # back to NCCL together. off (the default until it is measured): NCCL carries every exchange.
 ROCE_RING="${ROCE_RING:-off}"
@@ -134,7 +134,7 @@ ABLIT_ID="Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit"
 _id="Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold"; _dir=model
 if [[ "$ABLIT" == 1 ]]; then _id=$ABLIT_ID; _dir=model-ablit; fi
 # FP8=1 serves Z.AI's own release, zai-org/GLM-5.3-Flash, which is published in block FP8 (e4m3 codes, 128 x 128 scales;
-# ~306 GiB, engine patch 0107; README "Block FP8 weights"). It fits four Sparks only (./start-tp4.sh, ./start-tp4-switchless.sh): ~81 GiB of
+# ~306 GiB; README "Block FP8 weights"). It fits four Sparks only (./start-tp4.sh, ./start-tp4-switchless.sh): ~81 GiB of
 # weights a rank. unsloth/GLM-5.3-Flash-FP8 is a byte-identical mirror of it (every shard's sha256 the same).
 FP8="${FP8:-0}"
 FP8_ID="zai-org/GLM-5.3-Flash"
@@ -176,7 +176,7 @@ DRAFTER_BITS="${DRAFTER_BITS:-4}"                # --drafter-bits: 4 (default) o
 MTP_DRAFTS="${MTP_DRAFTS:-}"                     # --mtp-drafts N (empty: the engine's policy)
 MTP_CONFIDENCE="${MTP_CONFIDENCE:-}"             # --mtp-confidence F (empty: off)
 PARALLEL="${PARALLEL:-4}"                        # --parallel: streams at once (a number is required to fit; auto: up to 8)
-# TENSORFOLD_PREFILL_SHARE: the share of wall time a long prompt's chunks (4,096 rows with patches 0094/0095, about
+# TENSORFOLD_PREFILL_SHARE: the share of wall time a long prompt's chunks (4,096 rows, about
 # 2.5 s each on this pair) get while other streams decode. 1: one decode round per chunk, so a stream decoding beside a
 # long prefill gets one round every chunk. p: each chunk owes the decoders (1 - p) / p of its own time in decode rounds
 # first (0.68: about 1.2 s, ~22 rounds; 0.5: as long as the chunk itself), and the long prompt's first token comes later
@@ -194,7 +194,7 @@ CONTEXT_FIT_MARGIN="${CONTEXT_FIT_MARGIN:-0.93}" # share of the computed window 
 KV="${KV:-fp8}"                                  # --kv-cache: fp8 (a window per stream, or one shared pool with KV_PAGES=on) | bf16 (shared KV pages)
 # TF_KV_PAGES. on: every stream draws its KV from one shared pool of 512-row pages, and CONTEXT becomes one request's
 # cap (prompt + max_tokens), up to 1048576; a request that doesn't fit waits for pages. off: with KV=fp8 a fixed window
-# per stream. auto: the engine's default (bf16 on pages, fp8 windows). fp8 on pages needs engine patches 0017-0025.
+# per stream. auto: the engine's default (bf16 on pages, fp8 windows). fp8 on pages needs engine patches 0001-0004.
 KV_PAGES="${KV_PAGES:-on}"
 # q4 is rejected on this checkpoint, not merely unused: NLL 0.8005 against q8's 0.7535 (about 40x the
 # ABSORB_MMA-vs-off difference), it fails the same spelling question, and at 1,747 tok/s with ABSORB_MMA it is
@@ -209,7 +209,7 @@ HEAD="${HEAD:-bf16}"                             # TF_GLM_HEAD_BITS for the LM h
 # the pair ran 9.5). Raise it when a long session pushes a Spark toward its floor: rank 0 also carries the HTTP server
 # and the vision tower.
 MEMORY_RESERVE_GIB="${MEMORY_RESERVE_GIB:-6.5}"
-# CACHE_FIRST=1 (engine patch 0112, TF_PROMPT_CACHE_FIRST): PROMPT_CACHE_GIB is set aside before the room is counted
+# CACHE_FIRST=1 (TF_PROMPT_CACHE_FIRST): PROMPT_CACHE_GIB is set aside before the room is counted
 # in whole CONTEXT windows, so the PARALLEL streams share the pages left (one window at least) instead of the cache
 # getting what whole windows leave. 0: windows first. On by default since 2026-11-11: at a 6.5 reserve windows-first
 # would let the pair's page pool take a third 1M window and leave no prompt cache (the cliff RESULTS.md 2026-11-04
@@ -231,7 +231,7 @@ PROMPT_CACHE_MIN_GIB="${PROMPT_CACHE_MIN_GIB:-}"
 # here and PROMPT_CACHE_GIB (device pages) is the one to raise. Unset or auto would pin a quarter of MemAvailable,
 # up to 16 GiB over the two ranks.
 HOST_CACHE_GIB="${HOST_CACHE_GIB:-0}"
-# LEARN_GIB (engine patch 0113, --learn-conversations): kept prompt states also go to disk under CACHE_DIR/learn,
+# LEARN_GIB (--learn-conversations): kept prompt states also go to disk under CACHE_DIR/learn,
 # every rank's part in rank 0's store, so a conversation resumes after its device copy is evicted or the pair
 # restarts. The GiB of disk the states may take; 0 (default): off, as before. LEARN_MIN_FREE_GIB: no state is
 # written while the disk has less free.
@@ -256,12 +256,12 @@ CHAT_TEMPLATE="${CHAT_TEMPLATE:-auto}"
 # which the engine passes with thinking on only; always: the template as it is. CHAT_TEMPLATE=auto only; a template
 # of your own decides for itself.
 EFFORT_LINE="${EFFORT_LINE:-thinking}"
-# EXTRA_EOS (engine patch 0120, TF_EXTRA_EOS): tokens that end a reply besides the checkpoint's EOS ids
+# EXTRA_EOS (TF_EXTRA_EOS, engine patch 0007): tokens that end a reply besides the checkpoint's EOS ids
 # (<|endoftext|>, <|user|>, <|observation|>), comma-separated. GLM-5.3 can close a reply with <|assistant|>, which
 # its generation_config leaves out: the token then reaches the reply as text and the model writes a second turn of
 # its own until MAX_TOKENS. none: the checkpoint's list only.
 EXTRA_EOS="${EXTRA_EOS:-<|assistant|>}"
-# THINK_OFF_SPLIT (engine patch 0121, TF_THINK_OFF_SPLIT): with thinking off, GLM-5.3 sometimes drafts in its reasoning
+# THINK_OFF_SPLIT (TF_THINK_OFF_SPLIT, engine patch 0007): with thinking off, GLM-5.3 sometimes drafts in its reasoning
 # voice anyway and writes </think> before its answer. A chat reply that writes that token within its first
 # THINK_OFF_SPLIT tokens gets the text before it as reasoning_content and the rest as content, as a thinking reply
 # does. While a reply streams, its content waits until the token, the end or THINK_OFF_SPLIT tokens (whichever comes
@@ -276,7 +276,7 @@ CLEAR_THINKING="${CLEAR_THINKING:-1}"            # TF_GLM_CLEAR_THINKING: 1 drop
 # needs CUDA IPC between the ranks: that exists between two GPUs in one box, not between two Sparks. The engine falls
 # back to NCCL by itself when it cannot map the peer, so 1 would only log that it did; off here.
 CE_EXCHANGE="${CE_EXCHANGE:-0}"
-# Prompt numerics (engine patches 0041 on): faster prefill, not bit-identical to stock. Both carried +6.6% and
+# Prompt numerics: faster prefill, not bit-identical to stock. Both carried +6.6% and
 # +10% claims from sm_120; measured on a Spark pair on 2026-11-02 (3 cold trials a point, fresh prompts so no
 # prefix-cache hit, NLL over four held passages plus ten greedy answers):
 #   ABSORB_MMA=1 (absorb_q/expand_v on tensor cores, an fp32 summation reorder): prefill 1,503 -> 1,623 tok/s at
