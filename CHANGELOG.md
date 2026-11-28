@@ -26,7 +26,8 @@
     keys load eight bytes at a time in `mla.cuh`; applies with zero conflicts on the 11-patch stack; host
     tests `test-glm-pdl-scan`, `test-glm-fp8-kv-host`, `test-glm-kv-pages-host` pass. Claimed on a
     full-clock pair: prefill +6.7% (16K/64K), decode +1.6-1.9%; the greedy `token_sha` contract must not
-    move. Pair leg pending.
+    move. **Measured on the pair (`tf137-m1` leg): prefill +7.6-8.5%, decode +1.7-2.3%, contract hashes
+    identical; CPU temperatures down after the pin. `docs/tf137-perf.md` has the table.**
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not

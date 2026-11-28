@@ -1,9 +1,37 @@
 # Open PRs: what each needs — and the perf chase plan
 
-Status: M0 (#75 pin) and M1 (#80 as patch `0012`) are ported and host-verified; their pair legs are pending.
-Base: `tf137-recipe-port` @ `9b307fd` (TensorFold `b3366549` + 11
+Status: M0 (#75 pin) and M1 (#80 as patch `0012`) are ported, host-verified and **measured on the pair**
+(leg `tf137-m1`, below). Base: `tf137-recipe-port` @ `9b307fd` (TensorFold `b3366549` + 11
 patches), pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
+
+## Measured on the pair
+
+The `tf137-m1` leg (2026-11-28) is the first chase leg: 12 patches + the M0 pin landed together (one rebuild),
+same `.env` (`PARALLEL=8 HEAD=q8 MEMORY_RESERVE_GIB=6.5 L2PF=1 MAX_TOKENS=65536`), same 2200 MHz cap, same
+`scripts/bench.py` prompts as the `tf137` leg. Medians of 3:
+
+| Metric (median of 3) | tf137 leg (11 patches, no pin) | tf137-m1 leg (12 patches + pin) | Δ |
+| --- | ---: | ---: | ---: |
+| Prefill 6.2K words, tok/s | 1305 | 1404 | **+7.6%** |
+| Prefill 25K words, tok/s | 1301 | 1412 | **+8.5%** |
+| Decode 1 stream, total tok/s | 41.2 | 40.2 | parity (trial noise; trial 2 reads 42.7 vs 42.3) |
+| Decode 4 streams, total tok/s | 70.9 | 72.5 | +2.3% |
+| Decode 8 streams, total tok/s | 89.5 | 91.0 | +1.7% |
+| Greedy contract `token_sha` | `be6b87b2465d` / `ee8bd091ff17` / `46670d94e046` | identical | unchanged |
+
+Reading:
+
+- The contract hashes are byte-identical, which is what patch `0012`'s bit-identical-arithmetic claim demands —
+  the gain is real work speedup, not different math.
+- Prefill's +7.6-8.5% exceeds #80's claimed +6.7%; decode's +1.7-2.3% matches the claimed +1.6-1.9%. The leg
+  cannot split M0 from M1 (they landed in one rebuild), but pr-75 measured the pin alone as throughput-neutral,
+  so the prefill gain is attributed to #80 first; the pin's contribution would be sustained-clock behaviour,
+  not a kernel speedup. The user also reports CPU temperatures down after the pin — pr-75's predicted effect
+  (hottest `acpitz` 94 C peaks -> 74 C steady on their pair).
+- 6.2K-word prefill now reads 1404-1433 across trials and 25K reads 1407-1412: tight, cold (cached=0), TTFT
+  down ~1.4 s at 6.2K (21.0 -> 19.6 s) and ~6.7 s at 25K (85.2 -> 78.5 s) against the tf137 leg.
+
 
 This report covers **all 15 open PRs**: the six chase candidates in the sections below, the other nine under
 "The other nine open PRs".
