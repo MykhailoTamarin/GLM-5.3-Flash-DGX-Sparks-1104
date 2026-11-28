@@ -41,9 +41,10 @@
     `cuda_engine` kv-room hunk is skipped (1.3.0-only allocator). The recipe's `ABSORB_MMA=1` default (set
     on 2026-11-02, measured +8.0% with NLL 0.7523 vs 0.7535) now reaches the engine again. Host tests pass
     (fp8-kv, kv-pages, pdl-scan, kv-safety, startup); the 16-patch clean apply reproduces the engine tree
-    byte for byte. Claimed +9.0% 32K prefill; **the fp32 rounding differs, so this leg's contract hashes
-    are expected to change** — the off-leg must reproduce the M2 hashes, the on-leg gets new ones to pin.
-    Pair leg pending.
+    byte for byte. Claimed +9.0% 32K prefill. **Measured on the pair: off-leg +0.8-1.0% over M2 with hashes
+    identical (0025's two-stage blocks are not behind the gate); on-leg +9.9%/+8.8% prefill, hashes still
+    unchanged — the mma rounding shift has not flipped any greedy argmax, matching the recipe's own
+    2026-11-02 NLL measurement. Chase total +23.4-23.5%.**
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not

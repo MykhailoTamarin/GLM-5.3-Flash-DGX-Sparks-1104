@@ -1,10 +1,10 @@
 # Open PRs: what each needs — and the perf chase plan
 
-Status: M0 (#75 pin), M1 (#80 as `0012`), M2 (#81 as `0013`-`0015`) are ported, host-verified and **measured on
-the pair** (legs `tf137-m1`, `tf137-m2`). Chase total so far: prefill +11.4-12.2% over the pre-chase base,
-contract hashes unchanged throughout. M3 (#83 as `0016`) is ported and host-verified; its pair leg is pending
-(it is the one leg whose `token_sha` contract is *expected* to change: the MMA GEMMs reorder fp32 summation).
-Base: `tf137-recipe-port` @ `612595b` (TensorFold `b3366549` + 15 patches),
+Status: M0 (#75 pin), M1 (#80 as `0012`), M2 (#81 as `0013`-`0015`) and M3 (#83 as `0016`) are ported,
+host-verified and **measured on the pair** (legs `tf137-m1`, `tf137-m2`, `tf137-m3-off`, `tf137-m3`). Chase
+total: prefill +23.4-23.5% over the pre-chase base (1305/1301 -> 1611/1605 tok/s), contract hashes unchanged
+through all four legs. Remaining: M4 (#86 as `0017`, the hardest port) and M5 (#61 as `0018`, opt-in).
+Base: `tf137-recipe-port` @ `e71602b` (TensorFold `b3366549` + 16 patches),
 pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
 
@@ -55,6 +55,32 @@ Reading:
 - Decode is parity everywhere, as expected for a prefill-only kernel. TTFT 25K down another ~2.2 s
   (78.5 -> 76.2 s).
 - The three contract hashes are unchanged for the third consecutive leg.
+
+The `tf137-m3` legs (2026-11-28) add patch `0016` (#83, the absorb-MMA GEMMs) and run the gate both ways, same
+`.env` and cap. Medians of 3:
+
+| Metric (median of 3) | tf137-m2 (15 patches) | tf137-m3-off (`ABSORB_MMA=0`) | tf137-m3-on (`ABSORB_MMA=1`, the default) |
+| --- | ---: | ---: | ---: |
+| Prefill 6.2K words, tok/s | 1454 | 1466 | **1611** |
+| Prefill 25K words, tok/s | 1460 | 1475 | **1605** |
+| Decode 1/4/8 streams, tok/s | 41.0 / 72.9 / 90.2 | 41.9 / 72.0 / 91.3 | 42.0 / 73.4 / 92.9 |
+| Greedy contract `token_sha` | `be6b87b2465d`/`ee8bd091ff17`/`46670d94e046` | identical | **identical** |
+
+Reading:
+
+- **On vs off: +9.9% (6.2K) and +8.8% (25K) prefill** — #83's claimed +9.0% reproduces almost exactly at our
+  2200 MHz cap. Decode moves +1-2% (within spread; the patch is prefill-path).
+- **Off vs M2: +0.8-1.0% prefill, hashes identical.** The gate-off path is not the M2 code: 0025's two-stage
+  packed prompt blocks and 0026/0027's fixes are not behind `TF_GLM_ABSORB_MMA`, so a small gain there is
+  expected and the identical hashes confirm the SIMT fallback is exactly the M2 arithmetic.
+- **The on-leg hashes are unchanged, contrary to the expected fp32 rounding shift.** Not a contradiction: the
+  mma path reorders fp32 *summation*, which moves low bits, and the recipe's own 2026-11-02 measurement of the
+  same kernels found all ten greedy answers byte-identical with NLL 0.7523 vs 0.7535 — the rounding has not
+  flipped any greedy argmax on these prompts. The contract stays pinned at `be6b87b2465d` /
+  `ee8bd091ff17` / `46670d94e046` for a fourth leg.
+- **Chase total: prefill +23.5% (6.2K) and +23.4% (25K) over the pre-chase base** (1305/1301 -> 1611/1605);
+  25K TTFT 85.2 -> 68.7 s. At the 2200 MHz cap the pair now reads 1604-1611 tok/s — at the bottom edge of the
+  README's official 1,601-1,812 band, which was measured on earlier stacks and (per pr-75) at 2.4-2.5 GHz.
 
 
 This report covers **all 15 open PRs**: the six chase candidates in the sections below, the other nine under
