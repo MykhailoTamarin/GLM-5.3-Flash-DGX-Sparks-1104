@@ -1,20 +1,28 @@
-From 0b31cd562be74c51a5ba0e337b5416db5ed3629c Mon Sep 17 00:00:00 2001
+From a23e1c54e84fc59344d7953a4769444244ce65d7 Mon Sep 17 00:00:00 2001
 From: MiaAI_Lab <mia.ailab1@gmail.com>
 Date: Fri, 20 Nov 2026 01:42:37 +0200
-Subject: [PATCH 10/12] server: TF_TOOL_CALL_GUARD=1, an opt-in guard against
+Subject: [PATCH] server: TF_TOOL_CALL_GUARD=1, an opt-in guard against
  tool-call markup
 
+Applied cleanly to v1.3.7. Folded in old 0011's tool_policy prose-keeping
+delta (defer_after_close and the post-close compaction) because the
+guard's own tests exercise it; without it a closed envelope swallowed
+the prose after it. tool_guard's hideCalls test now imports
+tool_policy.hideCalls (tool_stream has no hideCalls in v1.3.7), and
+root.zig imports tool_guard so its tests run.
+Test: test-tool-parse-host (110 tests).
 ---
  zig/src/server/openai.zig       | 16 +++++-
  zig/src/server/openai_calls.zig | 18 +++++--
+ zig/src/server/root.zig         |  1 +
  zig/src/server/tool_guard.zig   | 90 +++++++++++++++++++++++++++++++++
- zig/src/server/tool_policy.zig  | 28 +++++++---
+ zig/src/server/tool_policy.zig  | 53 +++++++++++++++----
  zig/src/server/tool_stream.zig  |  1 +
- 5 files changed, 143 insertions(+), 10 deletions(-)
+ 6 files changed, 164 insertions(+), 15 deletions(-)
  create mode 100644 zig/src/server/tool_guard.zig
 
 diff --git a/zig/src/server/openai.zig b/zig/src/server/openai.zig
-index 3b2347882..631545faa 100644
+index 8bfb4a2e6..16b8386ef 100644
 --- a/zig/src/server/openai.zig
 +++ b/zig/src/server/openai.zig
 @@ -10,6 +10,7 @@ const messages = @import("messages.zig");
@@ -25,7 +33,7 @@ index 3b2347882..631545faa 100644
  const token_stream = @import("token_stream.zig");
  const ids = @import("ids.zig");
  const log = @import("log.zig");
-@@ -147,6 +148,11 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
+@@ -162,6 +163,11 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
          if (p != .bool) return cx.refuse("parallel_tool_calls must be a boolean");
          policy.single = !p.bool;
      }
@@ -37,7 +45,7 @@ index 3b2347882..631545faa 100644
      const options = body.get("stream_options");
      return .{
          .input = input,
-@@ -393,6 +399,10 @@ pub const Run = struct {
+@@ -416,6 +422,10 @@ pub const Run = struct {
              if (!s.tools) {
                  // completions stream text only, with its logprob rows when asked
                  if (!r.is_chat and delta != .string and (delta != .object or delta.object.get("content") == null)) return;
@@ -48,7 +56,7 @@ index 3b2347882..631545faa 100644
                  return r.emit(r.chunk(delta, null) catch return error.Closed);
              }
              @import("openai_calls.zig").streamed(r, delta) catch return error.Closed;
-@@ -406,7 +416,7 @@ pub const Run = struct {
+@@ -429,7 +439,7 @@ pub const Run = struct {
  
      /// The one-call policy on a streamed delta: text filtered, tool_calls dropped; null when nothing is left.
      fn policyDelta(r: *Run, delta: Value) Allocator.Error!?Value {
@@ -57,7 +65,7 @@ index 3b2347882..631545faa 100644
          if (delta == .string) {
              const t = try r.plan.policy.text(r.a, delta.string);
              return if (t.len > 0) Value{ .string = t } else null;
-@@ -511,6 +521,10 @@ pub const Run = struct {
+@@ -534,6 +544,10 @@ pub const Run = struct {
              } else if (r.plan.policy.kept(reply.content, r.prose_sent.items)) |rest| {
                  r.emit(r.chunk(.{ .string = rest }, null) catch return) catch return;
              }
@@ -69,7 +77,7 @@ index 3b2347882..631545faa 100644
          @import("logprobs.zig").project(r.srv, &cx, &reply, r.plan.input.tools, calls) catch |e| return r.streamFailed(if (e == error.Refused) cx.message else "out of memory");
          // the entries no chunk carried yet, once the stop and tool policies are final
 diff --git a/zig/src/server/openai_calls.zig b/zig/src/server/openai_calls.zig
-index 1199212da..d7d4abef9 100644
+index 4588f269f..8aab0dd9b 100644
 --- a/zig/src/server/openai_calls.zig
 +++ b/zig/src/server/openai_calls.zig
 @@ -3,6 +3,7 @@ const std = @import("std");
@@ -80,7 +88,7 @@ index 1199212da..d7d4abef9 100644
  const tool_stream = @import("tool_stream.zig");
  const cortheon = @import("cortheon/cortheon.zig");
  const log = @import("log.zig");
-@@ -14,7 +15,14 @@ const choice: u32 = 0;
+@@ -11,7 +12,14 @@ const Value = json.Value;
  
  pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
      const tools = r.plan.input.tools;
@@ -96,7 +104,7 @@ index 1199212da..d7d4abef9 100644
      if (reply.native_tool_format) {
          const found = reply.native_calls;
          const calls = (if (r.turn != null) cortheon.clientCalls(found) else found) orelse return null;
-@@ -33,12 +41,16 @@ pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
+@@ -30,12 +38,16 @@ pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
      const cut = if (!r.plan.policy.single and std.mem.eql(u8, reply.finish_reason, "length")) try tool_stream.cutCalls(r.a, reply.content, tools) else null;
      if (cut != null) reply.content = try @import("reply_text.zig").cutProse(r.a, reply.content);
      const found = cut orelse parsed.calls;
@@ -115,9 +123,21 @@ index 1199212da..d7d4abef9 100644
      reply.finish_reason = "tool_calls";
      if (r.plan.policy.single) reply.tool_calls_streamed = false;
      return try numbered(r, if (r.plan.policy.single and calls.len > 1) calls[0..1] else calls);
+diff --git a/zig/src/server/root.zig b/zig/src/server/root.zig
+index ed84f573c..1685343a4 100644
+--- a/zig/src/server/root.zig
++++ b/zig/src/server/root.zig
+@@ -77,6 +77,7 @@ test {
+     _ = @import("recipient_reply_test.zig");
+     _ = @import("recipient_cut_test.zig");
+     _ = @import("tool_parse.zig");
++    _ = @import("tool_guard.zig");
+     _ = @import("tool_lfm2.zig");
+     _ = @import("tool_lfm2_stream_test.zig");
+     _ = @import("tool_minimax.zig");
 diff --git a/zig/src/server/tool_guard.zig b/zig/src/server/tool_guard.zig
 new file mode 100644
-index 000000000..b73abdfa1
+index 000000000..2299fa797
 --- /dev/null
 +++ b/zig/src/server/tool_guard.zig
 @@ -0,0 +1,90 @@
@@ -207,31 +227,72 @@ index 000000000..b73abdfa1
 +    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
 +    defer arena.deinit();
 +    const a = arena.allocator();
-+    const hide = @import("tool_stream.zig").hideCalls;
++    const hide = @import("tool_policy.zig").hideCalls;
 +    try std.testing.expectEqualStrings("Let me check. ok", try hide(a, "Let me check.<tool_call>session_search<arg_key>q</arg_key><arg_value>x</arg_value></tool_call> ok"));
 +    try std.testing.expectEqualStrings("plain", try hide(a, "plain"));
 +}
 diff --git a/zig/src/server/tool_policy.zig b/zig/src/server/tool_policy.zig
-index 774cbc256..cc1e872d9 100644
+index 774cbc256..507bed971 100644
 --- a/zig/src/server/tool_policy.zig
 +++ b/zig/src/server/tool_policy.zig
-@@ -24,6 +24,7 @@ pub const TextFilter = struct {
+@@ -24,7 +24,9 @@ pub const TextFilter = struct {
      scan: usize = 0,
      hidden: ?[2]usize = null,
      hidden_from: usize = 0,
 +    hid: bool = false, // an envelope was hidden (TF_TOOL_CALL_GUARD logs it)
      deferred: bool = false, // a closed envelope was hidden: later prose waits for the reply's final content
++    defer_after_close: bool = true,
      code: reply_code.Scanner = .{},
  
-@@ -80,6 +81,7 @@ pub const TextFilter = struct {
+     pub fn feed(f: *TextFilter, a: Allocator, text: []const u8) Allocator.Error![]const u8 {
+@@ -40,11 +42,12 @@ pub const TextFilter = struct {
+     }
+ 
+     fn step(f: *TextFilter, finished: bool) []const u8 {
+-        const b = f.buf.items;
++        var b = f.buf.items;
+         const emit_start = f.sent;
+         if (f.hidden) |tag| {
+             f.matchCloser(b, tag);
+-            return b[emit_start..f.sent];
++            if (f.hidden != null or f.deferred) return f.buf.items[emit_start..f.sent];
++            b = f.buf.items;
+         }
+         while (std.mem.indexOfScalarPos(u8, b, f.scan, '<')) |start| {
+             switch (f.code.check(b, start, finished)) {
+@@ -80,9 +83,12 @@ pub const TextFilter = struct {
              if (callTag(rest[1..end])) {
                  f.sent = start;
                  f.hidden = .{ start + 1, start + end };
 +                f.hid = true;
                  f.hidden_from = start + end + 1;
                  f.matchCloser(b, f.hidden.?);
-                 return b[emit_start..f.sent];
-@@ -111,26 +113,33 @@ pub const TextFilter = struct {
+-                return b[emit_start..f.sent];
++                if (f.hidden != null or f.deferred) return f.buf.items[emit_start..f.sent];
++                b = f.buf.items;
++                continue;
+             }
+             f.sent = start + 1;
+             f.scan = start + 1;
+@@ -102,7 +108,16 @@ pub const TextFilter = struct {
+             }
+             if (b[i + 1] == '/' and std.ascii.eqlIgnoreCase(b[i + 2 .. i + 2 + name.len], name) and b[i + 2 + name.len] == '>') {
+                 f.hidden = null;
+-                f.deferred = true;
++                if (f.defer_after_close) {
++                    f.deferred = true;
++                } else {
++                    const close_end = i + 3 + name.len;
++                    const rest = f.buf.items[close_end..];
++                    std.mem.copyForwards(u8, f.buf.items[f.sent..][0..rest.len], rest);
++                    f.buf.items.len = f.sent + rest.len;
++                    f.scan = f.sent;
++                    f.code.jumpTo(f.sent);
++                }
+                 return;
+             }
+             at = i + 1;
+@@ -111,34 +126,43 @@ pub const TextFilter = struct {
      }
  };
  
@@ -255,7 +316,9 @@ index 774cbc256..cc1e872d9 100644
      /// Filters a str delta's text (dict deltas lose tool_calls and filter content), or passes it through.
      pub fn text(p: *Policy, a: Allocator, s: []const u8) Allocator.Error![]const u8 {
 -        return if (p.single) p.filter.feed(a, s) else s;
-+        return if (p.filtering()) p.filter.feed(a, s) else s;
++        if (!p.filtering()) return s;
++        if (!p.single) p.filter.defer_after_close = false;
++        return p.filter.feed(a, s);
      }
  
      pub fn flush(p: *Policy) []const u8 {
@@ -265,11 +328,12 @@ index 774cbc256..cc1e872d9 100644
  
      pub fn content(p: *const Policy, a: Allocator, s: []const u8) Allocator.Error![]const u8 {
 -        if (!p.single) return s;
+-        var f: TextFilter = .{};
 +        if (!p.filtering()) return s;
-         var f: TextFilter = .{};
++        var f: TextFilter = .{ .defer_after_close = p.single };
          const head = try f.feed(a, s);
          return std.mem.concat(a, u8, &.{ head, f.finish() });
-@@ -138,7 +147,7 @@ pub const Policy = struct {
+     }
  
      /// parsed_content: parsed reply content; whole envelopes left as text kept, rest filtered; unclosed stays hidden.
      pub fn parsedContent(p: *const Policy, a: Allocator, s: []const u8) Allocator.Error![]const u8 {
@@ -278,7 +342,7 @@ index 774cbc256..cc1e872d9 100644
          var out: std.ArrayList(u8) = .empty;
          var cursor: usize = 0;
          var code: reply_code.Scanner = .{};
-@@ -156,11 +165,18 @@ pub const Policy = struct {
+@@ -156,11 +180,18 @@ pub const Policy = struct {
          const shown = if (std.mem.startsWith(u8, final, sent)) sent else reply_text.pyLstrip(sent);
          if (!std.mem.startsWith(u8, final, shown)) return null;
          const rest = final[shown.len..];
@@ -290,7 +354,7 @@ index 774cbc256..cc1e872d9 100644
  
 +/// ``s`` without its call envelopes (whole ones, and an unclosed one to the end).
 +pub fn hideCalls(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
-+    var f: TextFilter = .{};
++    var f: TextFilter = .{ .defer_after_close = false };
 +    const head = try f.feed(a, s);
 +    return std.mem.concat(a, u8, &.{ head, f.finish() });
 +}
@@ -299,15 +363,15 @@ index 774cbc256..cc1e872d9 100644
  fn wholeEnvelope(a: Allocator, s: []const u8, from: usize, code: *reply_code.Scanner) Allocator.Error!?struct { start: usize, end: usize } {
      var at = from;
 diff --git a/zig/src/server/tool_stream.zig b/zig/src/server/tool_stream.zig
-index 47b118c4d..d39cf6e75 100644
+index b9257bc99..c5816412d 100644
 --- a/zig/src/server/tool_stream.zig
 +++ b/zig/src/server/tool_stream.zig
-@@ -451,4 +451,5 @@ const wrap = @import("tool_parse.zig").wrapCalls;
+@@ -494,4 +494,5 @@ const wrap = @import("tool_parse.zig").wrapCalls;
  
  test {
      _ = @import("tool_stream_test.zig");
 +    _ = @import("tool_guard.zig");
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
