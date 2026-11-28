@@ -194,6 +194,32 @@ a leg** on this checkpoint (the `cuda_forward_pair.zig:42-45` gate requires NVFP
 EXL3) — only relevant if an NVFP4 export of GLM-5.3-Flash is ever served. Runbook for that day: serve the
 NVFP4 export, `export TF_GLM_PAIR_EXPERTS=1`, restart, bench prefill.
 
+### Measured on the pair (2026-11-28, user-run legs, `docs/speed/bench-tf137-h2*.json`)
+
+The legs ran as written, one knob per restart from `.env`, plus Leg 0 (`tf137-base12`, the
+`PROMPT_CACHE_GIB=12` restart with no knob) and a combined all-four leg. Medians of 3; base12 first,
+delta columns against it. The greedy `token_sha` contract stayed
+`be6b87b2465d`/`ee8bd091ff17`/`46670d94e046` in every leg.
+
+| Leg | Knob | 6.2K | 25K | dec 1 | dec 4 | dec 8 | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| base12 | none (12 GiB cache lands) | 1698 | 1694 | 41.9 | 74.2 | 92.7 | new baseline; parity with m5-on (1708/1706, 41.8/74.1/93.2) |
+| h2-a1 | `INDEX_SPLIT=32768` | 1694 | 1686 | 41.7 | 74.0 | 92.3 | prefill −0.2/−0.5% — no effect; rejected |
+| h2-a2 | `MOE_DIRECT=1` | 1700 | 1697 | 42.0 | 73.7 | 91.5 | decode −0.7% (4) / −1.3% (8), every 8-stream trial below baseline's min — small consistent negative; rejected |
+| h2-a3 | `CUDA_SCHED=blocking` | 1693 | 1684 | 38.7 | 70.1 | 87.9 | decode −5.5 to −7.6% at every stream count — clear regression; rejected |
+| h2-a4 | `WIDE_EXPERT_TILE=1` | 1700 | 1697 | 41.8 | 73.8 | 93.3 | parity everywhere (8-stream +0.6% inside spread) — no win; rejected |
+| h2all | all four | 1690 | 1689 | 39.2 | 70.1 | 87.0 | repeats a3's regression exactly — blocking dominates; nothing stacks |
+
+**H2 ablation verdict: zero winners — all four knobs stay off.** The findings close H2 empirically, in
+line with its paper verdict: a1's rank-local indexer rows buy nothing here (at TP=2 the indexer exchange
+is a small share of a prefill that the chase already optimised by +31%), a2's row-copy elimination reads
+slightly *negative* at 4/8 streams on this config, a3 is a real decode regression on GLM's many-kernel
+decode round (the changelog's own "about 2% slower on Inkling 2 Mini" warning scaled up; its benefit — a
+freed CPU core — matters only when the head runs heavy non-server work beside the ranks, which this pair
+does not), and a4 is parity. The one surviving curiosity is that `blocking`'s per-round wake cost shows
+up as ~5-8% decode: if the head ever needs the core back (co-located builds, agents), the measured price
+of `TF_CUDA_SCHED=blocking` is that number.
+
 ## Evidence index
 
 - Engine clone (`~/Projects/Personal/tf137-port/tf`): `git show v1.3.7:CHANGELOG.md` (release sections);
