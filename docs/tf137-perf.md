@@ -1,11 +1,10 @@
 # Open PRs: what each needs — and the perf chase plan
 
-Status: M0-M3 (#75 pin, #80 as `0012`, #81 as `0013`-`0015`, #83 as `0016`) and M4 (#86 as `0017`) are ported,
-host-verified and **measured on the pair** (legs `tf137-m1`, `tf137-m2`, `tf137-m3-off`, `tf137-m3`,
-`tf137-m4`). Chase total: prefill +25.4-27.4% over the pre-chase base (1305/1301 -> 1662/1632 tok/s),
-contract hashes unchanged through all five legs. Remaining: M5 (#61 as `0018`, opt-in wide tile, ported last
-so both `glm_mm.cu` changes stack).
-Base: `tf137-recipe-port` @ `9a9433a` (TensorFold `b3366549` + 17 patches),
+Status: M0-M5 (#75 pin; #80 as `0012`; #81 as `0013`-`0015`; #83 as `0016`; #86 as `0017`; #61 as `0018`,
+opt-in) are all ported. M0-M4 are **measured on the pair** (legs `tf137-m1`, `tf137-m2`, `tf137-m3-off`,
+`tf137-m3`, `tf137-m4`): prefill +25.4-27.4% over the pre-chase base (1305/1301 -> 1662/1632 tok/s), contract
+hashes unchanged through all five legs. M5 is host-verified; its A/B leg (`PROMPT_WIDE=0` vs `=1`) is pending.
+Base: `tf137-recipe-port` (TensorFold `b3366549` + 18 patches),
 pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
 

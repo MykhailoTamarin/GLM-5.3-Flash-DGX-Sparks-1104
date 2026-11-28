@@ -297,6 +297,11 @@ CE_EXCHANGE="${CE_EXCHANGE:-0}"
 #     as yrassen for baseline's correct yrassecen. Off; turn it on only behind your own eval.
 ABSORB_MMA="${ABSORB_MMA:-1}"                    # TF_GLM_ABSORB_MMA: measured free on GB10 (see above)
 W8A8="${W8A8:-0}"                                # TF_GLM_W8A8: stashed (see above); a real rounding of activations
+# PROMPT_WIDE (engine patch 0018, TF_GLM_PROMPT_WIDE): one packed Q8 projection (N=12576, K=4096) runs a 256-row
+# 512-thread tile when a prompt pass has >= 2048 rows on SM121, reusing each weight tile across twice the rows.
+# Measured on the 1.1.9-era recipe: prefill +3.1% (4K), +4.3% (32K), +4.2% (64K), accumulation order unchanged;
+# fresh 1.3.x pair numbers in the chase. 0 (default): off, as before. Both ranks must agree.
+PROMPT_WIDE="${PROMPT_WIDE:-0}"
 SERVE_EXTRA_ARGS="${SERVE_EXTRA_ARGS:-}"         # more tensorfold-native serve flags, word-split, given to every rank
 
 # --- memory guard ----------------------------------------------------------------------------------------------------

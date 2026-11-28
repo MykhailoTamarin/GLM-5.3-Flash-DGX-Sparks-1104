@@ -55,6 +55,11 @@
     **Measured on the pair (`tf137-m4` leg): +3.2% at ~27.5K tokens (the PR's own earlier cut measured
     +3.8%), +1.7% at ~110K tokens, decode parity, hashes unchanged for the fifth leg. Chase total
     +25.4-27.4%; the pair now reads 1624-1663 tok/s prefill, inside the README's official band.**
+  - **M5 (`0018`):** PR #61 ported (the GB10 Q8 wide prefill tile), opt-in via `PROMPT_WIDE` (default 0).
+    Mostly clean applies; `cuda_mm.zig` hand-ported so the wide branch slots before 1.3.7's `packed_prompt`
+    two-stage launch (from M3), and the contract record enters the 13.0 list with the PR's nvcc-13.0 sm_121
+    measurement. Claimed on the 1.1.9-era recipe: prefill +3.1-4.3%, accumulation order unchanged (the
+    `token_sha` contract should not move). Pair A/B leg pending (`PROMPT_WIDE=0` vs `=1`).
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
