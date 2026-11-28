@@ -1,9 +1,12 @@
-From c6fa227f08f4a6ca40d567e5c62a1c26695a4bbb Mon Sep 17 00:00:00 2001
+From 173855f17b64d34f23e2e2ec60068d0e432c33b7 Mon Sep 17 00:00:00 2001
 From: MiaAI_Lab <mia.ailab1@gmail.com>
 Date: Fri, 20 Nov 2026 01:40:23 +0200
-Subject: [PATCH 08/12] glm cuda: a reply the pool cannot hold opens with the
- pool's longest
+Subject: [PATCH] glm cuda: a reply the pool cannot hold opens with the pool's
+ longest
 
+Applied cleanly to v1.3.7. replyFor caps a reply at the longest the
+pool holds for its prompt; fits and seat use the capped reply; a
+prompt that never fits alone still refuses with PoolTooSmall.
 ---
  zig/src/families/glm/cuda_lanes.zig      |  4 ++++
  zig/src/families/glm/cuda_native.zig     |  2 +-
@@ -12,10 +15,10 @@ Subject: [PATCH 08/12] glm cuda: a reply the pool cannot hold opens with the
  4 files changed, 40 insertions(+), 7 deletions(-)
 
 diff --git a/zig/src/families/glm/cuda_lanes.zig b/zig/src/families/glm/cuda_lanes.zig
-index 2a4eac9c8..886475f58 100644
+index f18f630d8..271d1fb0f 100644
 --- a/zig/src/families/glm/cuda_lanes.zig
 +++ b/zig/src/families/glm/cuda_lanes.zig
-@@ -293,6 +293,10 @@ pub const Lanes = struct {
+@@ -294,6 +294,10 @@ pub const Lanes = struct {
          const marks: []const u32 = if (share) (try share_mod.begin(self.x.e, s, &owner, &adopt)).marks else &.{};
          var held = true;
          errdefer if (held) gpa.free(marks);
@@ -27,23 +30,23 @@ index 2a4eac9c8..886475f58 100644
          errdefer {
              self.x.e.release(self.lanes.get(s).?.slot);
 diff --git a/zig/src/families/glm/cuda_native.zig b/zig/src/families/glm/cuda_native.zig
-index 20c0553dd..7fd90d91b 100644
+index 7f7a60957..c758e003d 100644
 --- a/zig/src/families/glm/cuda_native.zig
 +++ b/zig/src/families/glm/cuda_native.zig
-@@ -515,7 +515,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+@@ -501,7 +501,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
          error.RankMismatch => "the ranks' settings differ (each rank's log names the one): start them alike",
          error.Fp8OnPages => "--kv-cache fp8 keeps a window per stream: unset TF_KV_PAGES, or set it to auto or off",
          error.BadKvPages => "TF_KV_PAGES: give auto, on (or 1, all) or off (or 0)",
 -        error.PoolTooSmall => "this request's prompt and max_tokens need more KV pages than the whole pool holds, even with every other stream done: shorten the prompt or lower max_tokens",
-+        error.PoolTooSmall => "this request's prompt needs more KV pages than the whole pool holds, even with every other stream done: shorten the prompt, raise TENSORFOLD_MEMORY_RESERVE_GIB? No — lower it or --context to give the pool more room",
++        error.PoolTooSmall => "this request's prompt needs more KV pages than the whole pool holds, even with every other stream done: shorten the prompt or lower --context to give the pool more room",
          error.BadKvShare => "TF_KV_SHARE: give how many states the prompt store over the KV pages keeps, or 0 or unset for off",
          error.GlmKvShareMoved => "TF_GLM_KV_SHARE is now TF_KV_SHARE, the prompt store every family on the KV pool shares: set that instead",
          error.GlmRequestStartsWithSharedKv => "TF_GLM_REQUEST_STARTS=1 cannot be used with TF_KV_SHARE above 0: unset request starts or disable shared KV",
 diff --git a/zig/src/families/glm/cuda_pages.zig b/zig/src/families/glm/cuda_pages.zig
-index 1d9f61a5e..e87014daf 100644
+index 8ba20fd4e..ca707d10c 100644
 --- a/zig/src/families/glm/cuda_pages.zig
 +++ b/zig/src/families/glm/cuda_pages.zig
-@@ -178,10 +178,22 @@ pub const Pages = struct {
+@@ -179,10 +179,22 @@ pub const Pages = struct {
          return slot < p.used.len;
      }
  
@@ -69,7 +72,7 @@ index 1d9f61a5e..e87014daf 100644
          const free_seq = for (p.used) |u| {
              if (!u) break true;
          } else false;
-@@ -223,9 +235,10 @@ pub const Pages = struct {
+@@ -224,9 +236,10 @@ pub const Pages = struct {
          if (!p.paged(slot) or p.used[slot]) return error.SlotTaken;
          const n = need(p.layout, prompt, max_tokens);
          if (n > tableLen(p.e.capacity) or adopted.len > n) return error.PromptTooLong;
@@ -82,7 +85,7 @@ index 1d9f61a5e..e87014daf 100644
          errdefer p.pool.finish(l);
          if (adopted.len > 0) {
              held = false;
-@@ -233,7 +246,7 @@ pub const Pages = struct {
+@@ -234,7 +247,7 @@ pub const Pages = struct {
          }
          var up: Upload = .{ .p = p, .slot = slot };
          if (adopted.len > 0) try Upload.write(&up, l.ids.items, 0);
@@ -92,10 +95,10 @@ index 1d9f61a5e..e87014daf 100644
          return l.ids.items;
      }
 diff --git a/zig/src/families/glm/cuda_pages_test.zig b/zig/src/families/glm/cuda_pages_test.zig
-index b07885098..afd4c396a 100644
+index 3fe9647dd..1f264ffcf 100644
 --- a/zig/src/families/glm/cuda_pages_test.zig
 +++ b/zig/src/families/glm/cuda_pages_test.zig
-@@ -574,3 +574,19 @@ test "a request needing more pages than the whole pool is admitted at once and r
+@@ -575,3 +575,19 @@ test "a request needing more pages than the whole pool is admitted at once and r
      p.close(1);
      try expect(p.fits(600, 100));
  }
@@ -116,5 +119,5 @@ index b07885098..afd4c396a 100644
 +    try std.testing.expectError(error.PoolTooSmall, p.open(1, 2049, 10)); // the prompt alone passes the pool's rows
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
