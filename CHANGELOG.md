@@ -62,6 +62,9 @@
     `token_sha` contract should not move). **Measured on the pair (A/B): +3.2% at ~27.5K tokens, +5.1% at
     ~110K tokens, contract hashes unchanged for the sixth leg — the first 1.3.x numbers for this tile, both
     at claim. Chase final: prefill +30.9-31.1% (1305/1301 -> 1708/1706), 25K TTFT 85.2 -> 65.0 s.**
+  - **`PROMPT_WIDE` flipped to default 1** after the pair A/B: the measured-better configuration, hashes
+    identical, and the tile's numerics claim (accumulation order unchanged) is stronger than `ABSORB_MMA`'s
+    (already default 1). `PROMPT_WIDE=0` opts out with no rebuild.
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not

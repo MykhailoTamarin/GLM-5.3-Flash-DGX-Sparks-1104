@@ -4,8 +4,8 @@ Status: **the chase is complete.** M0-M5 (#75 pin; #80 as `0012`; #81 as `0013`-
 `0017`; #61 as `0018`, opt-in) are ported and **measured on the pair** — legs `tf137-m1`, `tf137-m2`,
 `tf137-m3-off`, `tf137-m3`, `tf137-m4`, `tf137-m5-off`, `tf137-m5`. Final: prefill +30.9% (6.2K) and +31.1%
 (25K) over the pre-chase base (1305/1301 -> 1708/1706 tok/s), 25K TTFT 85.2 -> 65.0 s, and the greedy
-`token_sha` contract unchanged through all seven measured legs. `PROMPT_WIDE` ships default 0; the on-leg is
-the measured-better configuration (flip in `scripts/config.sh` if wanted).
+`token_sha` contract unchanged through all seven measured legs. `PROMPT_WIDE` ships default **1** (flipped
+2026-11-28 after the A/B; the on-leg is the measured-better configuration; `PROMPT_WIDE=0` opts out).
 Base: `tf137-recipe-port` (TensorFold `b3366549` + 18 patches),
 pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
@@ -132,8 +132,8 @@ Reading:
   readings sit inside the base band's own spread (8-stream 89.1-93.5 across the chase), so treat as noise —
   direction only, no claim.
 - The three contract hashes are unchanged for the **sixth consecutive leg**.
-- `PROMPT_WIDE` ships default 0. The on-leg is the measured-better configuration; flipping the default is a
-  serving-default decision left to the operator (one line in `scripts/config.sh`).
+- `PROMPT_WIDE` ships default **1** (flipped after this A/B; `PROMPT_WIDE=0` reverts to the stock path with no
+  rebuild). The on-leg is the measured-better configuration.
 - **Chase final: prefill +30.9% (6.2K) and +31.1% (25K)** (1305/1301 -> 1708/1706); 25K TTFT 85.2 -> 65.0 s.
   At the 2200 MHz cap the pair reads 1705-1713 tok/s prefill — mid-band of the README's official 1,601-1,812,
   which was measured on other stacks at 2.4-2.5 GHz.
