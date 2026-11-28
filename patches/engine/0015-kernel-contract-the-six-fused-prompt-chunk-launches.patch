@@ -1,0 +1,139 @@
+From b38ce1d1c4d3825a8dd617e96af7267ce102869e Mon Sep 17 00:00:00 2001
+From: chai <tsaitomd@gmail.com>
+Date: Tue, 24 Nov 2026 19:35:12 +0900
+Subject: [PATCH 3/3] kernel contract: the six fused prompt-chunk launches
+
+glm_fused_records.zig registers the six tf_glm_chunks_*_fused launches with usage = registry.none (13.0 receipts
+owed, the same shape glm_kv_paged_records leaves its twins) and a test holding each launch against its window twin.
+The five-SM receipts read off the fatbins at nvcc 13.3.1 sit in measurements/pending_133.zig.
+
+Ported onto 1.3.7: the registry import lists reordered upstream, so the glm_fused_records lines were inserted by
+hand (after glm_kv_paged_records in both registry.zig and registry_joins.zig) and the pending_133 receipts appended
+at the records array end. NOTE: the receipts name the PR author's fatbins; if kernel-contract-limits on the pair
+reports these six stale, regenerate the numbers from our build's fatbins (different surrounding code can shift
+registers).
+---
+ zig/src/core/contract/glm_fused_records.zig   | 55 +++++++++++++++++++
+ .../contract/measurements/pending_133.zig     |  6 ++
+ zig/src/core/contract/registry.zig            |  1 +
+ zig/src/core/contract/registry_joins.zig      |  1 +
+ zig/src/families/glm/cuda_kv8_test.zig        |  2 +-
+ 5 files changed, 64 insertions(+), 1 deletion(-)
+ create mode 100644 zig/src/core/contract/glm_fused_records.zig
+
+diff --git a/zig/src/core/contract/glm_fused_records.zig b/zig/src/core/contract/glm_fused_records.zig
+new file mode 100644
+index 000000000..5400539a1
+--- /dev/null
++++ b/zig/src/core/contract/glm_fused_records.zig
+@@ -0,0 +1,55 @@
++//! GLM's fused prompt-chunk launches: nvcc 13.0's receipts owed, 13.3's in glm_cuda_records.zig.
++//! Each fused launch is its window twin's with the merge folded in: same image, block and shared bytes.
++const std = @import("std");
++const registry = @import("registry.zig");
++const limits = @import("limits.zig");
++
++pub const cuda = [_]registry.CudaRecord{
++    .{ .launch = .{ .name = "glm_glue tf_glm_chunks_16_fused", .symbol = "tf_glm_chunks_16_fused", .image = "glm_glue", .threads = 256, .dynamic = 83328, .opt_in = true, .min_sm = 80 }, .usage = registry.none },
++    .{ .launch = .{ .name = "glm_glue tf_glm_chunks_16_fp8_fused", .symbol = "tf_glm_chunks_16_fp8_fused", .image = "glm_glue", .threads = 256, .dynamic = 83328, .opt_in = true, .min_sm = 80 }, .usage = registry.none },
++    .{ .launch = .{ .name = "glm_glue tf_glm_chunks_16_fp8_paged_fused", .symbol = "tf_glm_chunks_16_fp8_paged_fused", .image = "glm_glue", .threads = 256, .dynamic = 83328, .opt_in = true, .min_sm = 80 }, .usage = registry.none },
++    .{ .launch = .{ .name = "glm_glue tf_glm_chunks_32_fused", .symbol = "tf_glm_chunks_32_fused", .image = "glm_glue", .threads = 256, .dynamic = 101120, .opt_in = true, .min_sm = 80 }, .usage = registry.none },
++    .{ .launch = .{ .name = "glm_glue tf_glm_chunks_32_fp8_fused", .symbol = "tf_glm_chunks_32_fp8_fused", .image = "glm_glue", .threads = 256, .dynamic = 101120, .opt_in = true, .min_sm = 80 }, .usage = registry.none },
++    .{ .launch = .{ .name = "glm_glue tf_glm_chunks_32_fp8_paged_fused", .symbol = "tf_glm_chunks_32_fp8_paged_fused", .image = "glm_glue", .threads = 256, .dynamic = 101120, .opt_in = true, .min_sm = 80 }, .usage = registry.none },
++};
++
++fn twin(fused: registry.CudaRecord) !registry.CudaRecord {
++    const symbol = fused.launch.symbol[0 .. fused.launch.symbol.len - "_fused".len];
++    for (registry.all_cuda) |r| if (std.mem.eql(u8, r.launch.symbol, symbol)) return r;
++    return error.MissingRecord;
++}
++
++test "GLM fused chunks: 13.0 pending, 13.3's receipts fit every SM, and each launch is its window twin's" {
++    for (cuda) |r| {
++        try std.testing.expect(std.mem.endsWith(u8, r.launch.symbol, "_fused"));
++        try std.testing.expect(std.mem.endsWith(u8, r.launch.name, r.launch.symbol));
++        try std.testing.expectEqual(registry.none, registry.usageFor(r, .{ .major = 13, .minor = 0 }));
++        const got = registry.usageFor(r, .{ .major = 13, .minor = 3 });
++        for (limits.sms, got) |sm, u| {
++            try std.testing.expect(u.regs > 0 and u.bound == r.launch.threads);
++            var text: std.ArrayList(u8) = .empty;
++            defer text.deinit(std.testing.allocator);
++            try std.testing.expectEqual(@as(usize, 0), try limits.cuda(r.launch, u, sm, &text, std.testing.allocator));
++        }
++        // the merge folds into the same block: the twin's image, threads, shared bytes and bound
++        const w = try twin(r);
++        try std.testing.expectEqualStrings(w.launch.image, r.launch.image);
++        try std.testing.expectEqual(w.launch.threads, r.launch.threads);
++        try std.testing.expectEqual(w.launch.dynamic, r.launch.dynamic);
++        try std.testing.expectEqual(w.launch.opt_in, r.launch.opt_in);
++        try std.testing.expectEqual(w.launch.min_sm, r.launch.min_sm);
++        for (registry.usageFor(w, .{ .major = 13, .minor = 3 }), got) |a, b| {
++            try std.testing.expectEqual(a.static, b.static);
++            try std.testing.expectEqual(a.bound, b.bound);
++        }
++    }
++}
++
++test "GLM fused chunks: every fused launch is registered once, beside its window twin" {
++    var n: usize = 0;
++    for (registry.all_cuda) |r| {
++        if (std.mem.startsWith(u8, r.launch.symbol, "tf_glm_chunks_") and std.mem.endsWith(u8, r.launch.symbol, "_fused")) n += 1;
++    }
++    try std.testing.expectEqual(cuda.len, n);
++    for (cuda) |r| _ = try twin(r);
++}
+diff --git a/zig/src/core/contract/measurements/pending_133.zig b/zig/src/core/contract/measurements/pending_133.zig
+index 263bdd84c..a44bcbac2 100644
+--- a/zig/src/core/contract/measurements/pending_133.zig
++++ b/zig/src/core/contract/measurements/pending_133.zig
+@@ -102,4 +102,10 @@ pub const records = [_]Override{
+     .{ .name = "inkling2 dspark tf_ink2_dsp_pick_many", .usage = .{ .{ .regs = 23, .static = 256, .bound = 1024 }, .{ .regs = 24, .static = 256, .bound = 1024 }, .{ .regs = 24, .static = 256, .bound = 1024 }, .{ .regs = 25, .static = 256, .bound = 1024 }, .{ .regs = 25, .static = 256, .bound = 1024 } } },
+     .{ .name = "inkling2 dspark tf_ink2_dsp_vocab_rows", .usage = .{ .{ .regs = 32, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 }, .{ .regs = 33, .static = 0, .bound = 256 }, .{ .regs = 33, .static = 0, .bound = 256 } } },
+     .{ .name = "inkling2 dspark tf_ink2_dsp_pick_rows", .usage = .{ .{ .regs = 22, .static = 0, .bound = 0 }, .{ .regs = 22, .static = 0, .bound = 0 }, .{ .regs = 22, .static = 0, .bound = 0 }, .{ .regs = 40, .static = 0, .bound = 0 }, .{ .regs = 40, .static = 0, .bound = 0 } } },
++    .{ .name = "glm_glue tf_glm_chunks_16_fused", .usage = .{ .{ .regs = 123, .static = 0, .bound = 256 }, .{ .regs = 123, .static = 0, .bound = 256 }, .{ .regs = 123, .static = 0, .bound = 256 }, .{ .regs = 124, .static = 0, .bound = 256 }, .{ .regs = 124, .static = 0, .bound = 256 } } },
++    .{ .name = "glm_glue tf_glm_chunks_16_fp8_fused", .usage = .{ .{ .regs = 204, .static = 0, .bound = 256 }, .{ .regs = 204, .static = 0, .bound = 256 }, .{ .regs = 204, .static = 0, .bound = 256 }, .{ .regs = 128, .static = 0, .bound = 256 }, .{ .regs = 128, .static = 0, .bound = 256 } } },
++    .{ .name = "glm_glue tf_glm_chunks_16_fp8_paged_fused", .usage = .{ .{ .regs = 190, .static = 0, .bound = 256 }, .{ .regs = 190, .static = 0, .bound = 256 }, .{ .regs = 192, .static = 0, .bound = 256 }, .{ .regs = 128, .static = 0, .bound = 256 }, .{ .regs = 128, .static = 0, .bound = 256 } } },
++    .{ .name = "glm_glue tf_glm_chunks_32_fused", .usage = .{ .{ .regs = 211, .static = 0, .bound = 256 }, .{ .regs = 211, .static = 0, .bound = 256 }, .{ .regs = 211, .static = 0, .bound = 256 }, .{ .regs = 251, .static = 0, .bound = 256 }, .{ .regs = 251, .static = 0, .bound = 256 } } },
++    .{ .name = "glm_glue tf_glm_chunks_32_fp8_fused", .usage = .{ .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 252, .static = 0, .bound = 256 }, .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 248, .static = 0, .bound = 256 }, .{ .regs = 248, .static = 0, .bound = 256 } } },
++    .{ .name = "glm_glue tf_glm_chunks_32_fp8_paged_fused", .usage = .{ .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 253, .static = 0, .bound = 256 }, .{ .regs = 249, .static = 0, .bound = 256 }, .{ .regs = 249, .static = 0, .bound = 256 } } },
+ };
+diff --git a/zig/src/core/contract/registry.zig b/zig/src/core/contract/registry.zig
+index e86cca8c5..6752ba3d5 100644
+--- a/zig/src/core/contract/registry.zig
++++ b/zig/src/core/contract/registry.zig
+@@ -483,6 +483,7 @@ test {
+     _ = @import("sparse_attention_records.zig");
+     _ = @import("glm_kv_pending.zig");
+     _ = @import("glm_kv_paged_records.zig");
++    _ = @import("glm_fused_records.zig");
+     _ = @import("glm_launch_records.zig");
+     _ = @import("minimax_cuda_records.zig");
+     _ = @import("glm_f32w_pending.zig");
+diff --git a/zig/src/core/contract/registry_joins.zig b/zig/src/core/contract/registry_joins.zig
+index 997d45f2b..818bd5507 100644
+--- a/zig/src/core/contract/registry_joins.zig
++++ b/zig/src/core/contract/registry_joins.zig
+@@ -65,6 +65,7 @@ pub const cuda_pending = @import("qwen_whole_records.zig").records ++
+     @import("int4_records.zig").records ++
+     @import("exl3_prompt_pending.zig").records ++
+     @import("glm_kv_paged_records.zig").cuda ++
++    @import("glm_fused_records.zig").cuda ++
+     @import("nemotron_draw_records.zig").records ++
+     @import("cuda_lane_pending.zig").records ++
+     @import("moss_image_encoder_records.zig").records ++
+diff --git a/zig/src/families/glm/cuda_kv8_test.zig b/zig/src/families/glm/cuda_kv8_test.zig
+index 19990e729..04a9879aa 100644
+--- a/zig/src/families/glm/cuda_kv8_test.zig
++++ b/zig/src/families/glm/cuda_kv8_test.zig
+@@ -347,7 +347,7 @@ test "GLM FP8 KV: the glue resolves the paged symbols and opts their chunks into
+     d.api.cuModuleGetFunction = Res.function;
+     d.api.cuFuncSetAttribute = Res.attr;
+     const ks = try glue.Kernels.load(.{ .d = &d, .handle = null });
+-    inline for (.{ .{ "tf_glm_lat_write_fp8_paged", 0 }, .{ "tf_glm_chunks_16_fp8_paged", glue.chunksSmem(16) }, .{ "tf_glm_chunks_32_fp8_paged", glue.chunksSmem(32) } }) |e| {
++    inline for (.{ .{ "tf_glm_lat_write_fp8_paged", 0 }, .{ "tf_glm_chunks_16_fp8_paged", glue.chunksSmem(16) }, .{ "tf_glm_chunks_32_fp8_paged", glue.chunksSmem(32) }, .{ "tf_glm_chunks_16_fused", glue.chunksSmem(16) }, .{ "tf_glm_chunks_32_fused", glue.chunksSmem(32) }, .{ "tf_glm_chunks_16_fp8_fused", glue.chunksSmem(16) }, .{ "tf_glm_chunks_32_fp8_fused", glue.chunksSmem(32) }, .{ "tf_glm_chunks_16_fp8_paged_fused", glue.chunksSmem(16) }, .{ "tf_glm_chunks_32_fp8_paged_fused", glue.chunksSmem(32) } }) |e| {
+         const h = Res.handleOf(e[0]) orelse return error.SymbolNotResolved;
+         if (e[1] == 0) try t.expect(Res.bytesOn(h) == null) else try t.expectEqual(@as(?c_int, @intCast(e[1])), Res.bytesOn(h));
+     }
+-- 
+2.54.0 (Apple Git-157)
+

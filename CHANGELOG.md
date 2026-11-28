@@ -28,6 +28,12 @@
     full-clock pair: prefill +6.7% (16K/64K), decode +1.6-1.9%; the greedy `token_sha` contract must not
     move. **Measured on the pair (`tf137-m1` leg): prefill +7.6-8.5%, decode +1.7-2.3%, contract hashes
     identical; CPU temperatures down after the pin. `docs/tf137-perf.md` has the table.**
+  - **M2 (`0013`-`0015`):** PR #81 ported (fused prompt-chunk kernel + `fusedSame` equivalence test + six
+    contract records). Hand-ported against 1.3.7's renames (`headBlockFor`, `keyWidth`, reordered contract
+    import lists); `fetch8`/`store8` are now shared templates in `mla.cuh`. Host tests pass: fp8-kv,
+    kv-pages, pdl-scan, kv-safety, exl3-prompt; the 15-patch clean apply reproduces the engine tree byte for
+    byte. Claimed on a full-clock pair: prefill +2.0-3.2% on top of #80; the `token_sha` contract must not
+    move. Pair leg pending.
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
