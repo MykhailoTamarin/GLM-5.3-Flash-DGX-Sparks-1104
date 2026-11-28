@@ -1,5 +1,22 @@
 # Changelog
 
+- **2026-11-28** -- Re-ported the engine patch stack to TensorFold **1.3.7** (`b336654937bfbee9035af9459f77c8d6fc8aebf1`),
+  11 patches:
+  - **Dropped as upstream:** `0001`-`0003` (EXL3 experts at mixed bit widths, the 3-bit prompt kernels and their
+    tests) are built into 1.3.7.
+  - **Dropped with KV sharding:** `0013` (`KV_SHARD`) and `0016` (sharded latent rows). 1.3.7 has no `kv_shard`,
+    `latPt`/`latPs` or `Caches.shard`; `KV_SHARD` is removed from `config.sh`, `prepare.sh`, `start.sh`,
+    `start-tp4-switchless.sh` and `scripts/tests/kv-shard-config.sh`.
+  - **Re-ported:** `0004`-`0006` (E4M3 latent caches on KV pages, including the paged writer's PDL wait from
+    upstream PR #78) -> `0001`-`0004`; `0007` -> `0005`; `0008` -> `0006`; `0009` -> `0007`; `0010` -> `0008`;
+    `0011` -> `0009`; `0014` -> `0010` (still needed: `dflash_select.zig` is unchanged upstream); `0015` -> `0011`.
+  - **Default serving unchanged:** `KV=fp8` + `KV_PAGES=on` at TP=2. The E4M3-on-pages path is host-tested; no GPU
+    run on 1.3.7 yet. See `docs/tf137-port.md` for the patch-by-patch decisions, host-test results and open PR
+    triage.
+  - **New `scripts/bench.py`:** one leg of cold prefill (6.2K/25K words), decode at 1/4/8 streams and the greedy
+    `token_sha` contract, with `Authorization: Bearer` from `TENSORFOLD_API_KEY` (or `.env`), writing
+    `docs/speed/bench-<label>.json` for a side-by-side comparison of the old and new pins.
+
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
   turn it off (`TF_GLM_L2PF` is recipe-managed, so exporting it did not help either). Serving is unchanged at the
