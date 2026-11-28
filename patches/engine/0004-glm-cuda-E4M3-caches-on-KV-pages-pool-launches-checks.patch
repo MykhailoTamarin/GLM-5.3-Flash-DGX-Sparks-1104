@@ -1,4 +1,4 @@
-From a5d97d89ce8be8788082499a5ceb2d0a0faf531f Mon Sep 17 00:00:00 2001
+From 88432238a999af2101e7a257a0cdf1754ad88c24 Mon Sep 17 00:00:00 2001
 From: MiaAI_Lab <mia.ailab1@gmail.com>
 Date: Fri, 20 Nov 2026 01:38:56 +0200
 Subject: [PATCH] glm cuda: E4M3 caches on KV pages (pool, launches, checks)
@@ -259,7 +259,7 @@ index ae2857e02..f8781e147 100644
      }
  };
 diff --git a/zig/src/families/glm/cuda_kv8_test.zig b/zig/src/families/glm/cuda_kv8_test.zig
-index 8c17a3261..924af3ab4 100644
+index 8c17a3261..19990e729 100644
 --- a/zig/src/families/glm/cuda_kv8_test.zig
 +++ b/zig/src/families/glm/cuda_kv8_test.zig
 @@ -138,24 +138,224 @@ test "GLM FP8 KV: real launchers preserve BF16 ABI and pass FP8 scale pointers f
@@ -442,7 +442,7 @@ index 8c17a3261..924af3ab4 100644
 +    for ([_]bool{ true, false }) |logical| {
 +        Rec.n = 0;
 +        const tab: latent.Table = .{ .pt = 900, .ps = 3_266_560, .page_rows = 3_190, .logical = logical };
-+        try sparse.selectTokens(set, ops, stream, 100, 200, 576, 1000, tab, 300, 5000, 3, 32, 128, 2048, s, 6000, 7000);
++        try sparse.selectTokens(set, ops, stream, 100, 200, 576, 1000, tab, 300, 5000, 3, 32, 128, sparse.Geometry{}, 2048, s, 6000, 7000);
 +        try t.expectEqual(@as(usize, 3), Rec.n);
 +        try t.expectEqual(kid(ks.scores), Rec.ids[0]);
 +        try t.expectEqualSlices(u64, &.{ 900, 3_266_560 }, Rec.args[0][12..14]);
