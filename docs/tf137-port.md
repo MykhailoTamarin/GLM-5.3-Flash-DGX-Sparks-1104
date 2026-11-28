@@ -270,29 +270,34 @@ old pin on the same pair.
 
 ## Open PR triage
 
-The 15 PR heads were fetched from `upstream` into `pr-<n>` refs and compared with v1.3.7. The PR branches are based on
-the old recipe main (the 1.3.0 stack), so their patch files do not apply to 1.3.7 directly; the recommendations are
-about re-porting, not cherry-picking.
+The 15 PR heads were fetched from `upstream` into `pr-<n>` refs and each was verified against the clean v1.3.7 tree
+(`b3366549`) by symbol search on 2026-11-28: upstream `main` is still `6c55c20`, none of the PRs is merged, and the
+open-PR list from the GitHub API matches the 15 fetched heads exactly (`86 85 84 83 82 81 80 78 76 75 61 51 45 40 11`,
+head SHAs unchanged). The PR branches are based on the old recipe main (the 1.3.0 stack), so their patch files do not
+apply to 1.3.7 directly; the recommendations are about re-porting, not cherry-picking.
 
 | PR | Title | v1.3.7 status | Evidence | Recommendation |
 | --- | --- | --- | --- | --- |
-| #86 | glm: the prompt's expert path in one kernel (0030) | not upstream | `TF_EXL3_PROMPT_NBA` / `prompt_down_n` absent | re-port (perf), not Phase 1 |
-| #85 | glm: draft pairing, no tapped steps (0029) | **already upstream** | `TF_GLM_PAIR_EXPERTS`, `pair_experts`, `cuda_forward_pair.zig` present | drop |
-| #84 | glm cuda: an EXL3 prompt path counter (0028) | not upstream | `exl3 prompt path:` log absent | drop (diagnostic) or re-port if debugging |
-| #83 | glm cuda: the prompt's absorb-MMA GEMMs (0023-0027) | not upstream | `tf_glm_latent_mma_kn` and `TF_GLM_ABSORB_MMA` absent; `glm_glue_latent.cuh` has the SIMT absorb/expand | re-port (perf); likely part of the 1.3.0→1.3.7 baseline delta |
-| #82 | glm cuda: a prompt chunk takes 4096 rows (0022) | **already upstream** | `cuda_exl3.zig:232 prompt_rows = 4096` | drop |
-| #81 | glm cuda: the fused prompt-chunk kernel (0019-0021) | not upstream | `tf_glm_chunks_*_fused` absent | re-port (perf) |
-| #80 | glm cuda: the prompt chunk's E4M3 keys load eight bytes at a time (0017) | not upstream | `mla.cuh` FP8 loads are two bytes; no `ldg8` | re-port (perf) |
-| #78 | glm cuda: `tf_glm_lat_write_fp8_paged` opens with the PDL wait (0018) | **folded into 0001** | `glm_pdl::enter()` added to the paged writer in 0001 | drop (done) |
-| #76 | GB10 pair: stripe TP traffic over all four RDMA devices (0018-0022) | not upstream | v1.3.7 has `max_hcas = 2` / `kRoceHcas = 2`; the PR raises them to 4 | re-port (TP4/GB10), launcher plus engine patches |
-| #75 | start.sh: pin ranks to GB10 efficiency cores | recipe-only | `start.sh` change, no engine symbol | keep/re-port (launcher) |
-| #61 | Add an opt-in 256-row Q8 prefill tile for GB10 (0017) | not upstream | `TF_GLM_PROMPT_WIDE` absent; `TF_GLM_WIDE_EXPERT_TILE` is a different setting | re-port (perf), check overlap with `TF_GLM_WIDE_EXPERT_TILE` |
-| #51 | Add opt-in compact committed snapshots (0017) | not upstream | `TF_GLM_SNAPSHOT_FORMAT` and `compact` absent from `cuda_snapshots.zig` | re-port/wait |
-| #45 | RTX stack plus TF_KV_SHARE/KV_SHARD/LEARN (0122-0140) | mostly upstream | `TF_KV_SHARE`, `TF_GLM_KV_LIVE_HALF`, `TF_GLM_KEEP_SEQS`, `TF_GLM_REQUEST_STARTS` present; KV_SHARD removed here | drop/wait; only `tools/share_gate.py` may still be useful |
-| #40 | Link standalone offline inference validation tools | docs-only | the PR now adds only `README.md` and `docs/offline-validation.md`; the tools moved to a standalone repo | drop/wait |
-| #11 | glm cuda: a prompt chunk runs slices between decode rounds (0017) | not upstream | `TF_GLM_FILL_SLICE_MS` absent; the recipe has `TENSORFOLD_PREFILL_SHARE` / `BUDGET` | drop/wait (superseded by the prefill share) |
+| #86 | glm: the prompt's expert path in one kernel (0030) | not upstream | `TF_EXL3_PROMPT_NBA`/`DN`/`GU` absent; the target files exist in 1.3.7 (`exl3_experts.cu`, `exl3_prompt.cuh`, `cuda_exl3.zig`), so a port is adaptation, not creation | re-port (perf), after #83/#80/#81 |
+| #85 | glm: draft pairing, no tapped steps (0029) | **already upstream** | `TF_GLM_PAIR_EXPERTS`/`pair_experts` across `cuda_engine.zig`, `cuda_experts.zig`, `cuda_forward.zig`, `cuda_forward_pair.zig`, `cuda_ranks.zig` | drop |
+| #84 | glm cuda: an EXL3 prompt path counter (0028) | not upstream | the `exl3 prompt path:` log line is absent | drop (diagnostic only) |
+| #83 | glm cuda: the prompt's absorb-MMA GEMMs (0023-0027) | not upstream | `TF_GLM_ABSORB_MMA` and `tf_glm_latent_mma_kn/nk` absent; the two-stage packed prompt blocks (0025) absent from `cuda_mm.zig`/`glm_mm.cu` | re-port (perf, top pick); 5 patches, PDL-aware (0024/0026/0027) |
+| #82 | glm cuda: a prompt chunk takes 4096 rows (0022) | **already upstream** | `cuda_exl3.zig:232 pub const prompt_rows = 4096` (upstream moved the constant from `cuda_state.zig` to `cuda_exl3.zig`) | drop |
+| #81 | glm cuda: the fused prompt-chunk kernel (0019-0021) | not upstream | `tf_glm_chunks_{16,32}{,_fp8,_fp8_paged}_fused` absent; `zig/src/core/contract/` has `dsv41_fused_records.zig` and `lane_fused_records.zig` but no `glm_fused_records.zig` | re-port (perf): kernel + equivalence test + 6 contract records |
+| #80 | glm cuda: the prompt chunk's E4M3 keys load eight bytes at a time (0017) | not upstream | `mla.cuh` FP8 loads stay two bytes: no `ldg8`/`ulonglong` vector loads | re-port (perf, second pick): single-file `mla.cuh` patch |
+| #78 | glm cuda: `tf_glm_lat_write_fp8_paged` opens with the PDL wait (0018) | **folded into 0001** | clean 1.3.7 has no paged writer at all (it is a downstream function); our re-ported `glm_glue_latent.cuh` opens all four writers with `glm_pdl::enter()` | drop (done) |
+| #76 | GB10 pair: stripe TP traffic over all four RDMA devices (0017-0022) | not upstream | `roce_verbs.zig:4 pub const max_hcas = 2` in 1.3.7; the PR raises it to 4 (6 engine patches + launcher plumbing) | hold: this pair runs 2 HCAs per rank; only useful if a 4-HCA pair appears |
+| #75 | start.sh: pin ranks to GB10 efficiency cores | recipe-only, absent here | our `start.sh` has no cpufreq/taskset pin; the PR pins every rank to the A725 efficiency cluster (detected via `cpuinfo_max_freq <= 3.0 GHz`): acpitz 94 C -> 74 C sustained with no throughput change (backport of ashhart/TensorFold#1033) | re-port (launcher-only; cheapest win given the pair's 2200 MHz thermal cap) |
+| #61 | Add an opt-in 256-row Q8 prefill tile for GB10 (0017) | not upstream | `TF_GLM_PROMPT_WIDE` absent; `TF_GLM_WIDE_EXPERT_TILE` in 1.3.7 is the decode-window tile (#4565), a different setting — no overlap | optional re-port (opt-in knob; its config comment says measured on the pair) |
+| #51 | Add opt-in compact committed snapshots (0017) | not upstream | `TF_GLM_SNAPSHOT_FORMAT` absent; 1.3.7 has `cuda_snapshot_layout.zig`/`cuda_snapshot_pages.zig`, the PR adds `cuda_snapshot_compact.zig` | optional (opt-in disk-size feature; ships its own validation harness) |
+| #45 | RTX stack plus TF_KV_SHARE/KV_SHARD/LEARN (0122-0140) | mostly upstream | `TF_KV_SHARE` in 1.3.7 code (`zig/build/cuda.zig`, `glm_pages_host.zig`, `kv_pool.zig`, ...); `prompt_radix` lookahead present (`rules.lookahead`); learn-conversations present | drop; only `tools/share_gate.py` (0140) may be worth lifting |
+| #40 | Link standalone offline inference validation tools | docs-only | diff is `README.md` (+4 lines) and `docs/offline-validation.md` (+8 lines); no engine patches | drop/wait |
+| #11 | glm cuda: a prompt chunk runs slices between decode rounds (0017) | not upstream | `TF_GLM_FILL_SLICE_MS` absent; the recipe's `PREFILL_SHARE`/`PREFILL_BUDGET` cover the same scheduling need | drop/wait (superseded by the prefill share) |
 
-No PR was ported in this task, per the brief.
+Re-port shortlist if performance is chased later, in order: **#83** (absorb-MMA prompt GEMMs — the biggest expected
+prefill lever), **#80** (E4M3 8-byte loads — decode), **#81** (fused prompt chunk), **#86** (one-kernel expert path),
+**#61** (opt-in wide prefill tile). **#75** is a launcher-only thermal win with no engine risk. No PR was ported in
+this task, per the brief.
 
 ## Risks and blockers
 
