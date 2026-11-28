@@ -1,9 +1,11 @@
-From 89c9139da16bda0165dd4090d75cddca8cf1f15c Mon Sep 17 00:00:00 2001
+From cee60961faf5debd85a2486bf3b658b8f1312d42 Mon Sep 17 00:00:00 2001
 From: local <local@x>
 Date: Fri, 20 Nov 2026 16:33:41 +0200
 Subject: [PATCH] glm dflash2: the selector skips candidate ids outside the
  vocabulary (no-winner id 0x7fffffff crashed the host)
 
+Applied cleanly to v1.3.7: dflash_select.zig is unchanged between
+81de26f6 and v1.3.7, so the crash is still present upstream.
 ---
  zig/src/families/glm/dflash_select.zig | 3 ++-
  1 file changed, 2 insertions(+), 1 deletion(-)
@@ -30,5 +32,5 @@ index 996398e1d..9930c8884 100644
          const P = dr.pred[prev * RANK ..][0..RANK];
          var pg: [RANK]f32 = undefined;
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
