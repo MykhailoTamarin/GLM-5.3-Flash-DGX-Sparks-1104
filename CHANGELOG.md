@@ -35,6 +35,15 @@
     byte. Claimed on a full-clock pair: prefill +2.0-3.2% on top of #80; the `token_sha` contract must not
     move. **Measured on the pair (`tf137-m2` leg): prefill +3.4-3.6% (chase total +11.4-12.2%), decode
     parity, contract hashes unchanged for the third leg.**
+  - **M3 (`0016`):** PR #83 ported (absorb-MMA GEMMs; the five 1.3.0 patches 0023-0027 as one). Hand-ported:
+    0023's kernels are new (`glm_glue_num.cuh`), the gate lives in `cuda_latent.zig` adapted to 1.3.7's
+    `absorbQ`/`expandV` signatures, 0026's ring guard is folded into `State.ready`/`readyMtp`, and 0027's
+    `cuda_engine` kv-room hunk is skipped (1.3.0-only allocator). The recipe's `ABSORB_MMA=1` default (set
+    on 2026-11-02, measured +8.0% with NLL 0.7523 vs 0.7535) now reaches the engine again. Host tests pass
+    (fp8-kv, kv-pages, pdl-scan, kv-safety, startup); the 16-patch clean apply reproduces the engine tree
+    byte for byte. Claimed +9.0% 32K prefill; **the fp32 rounding differs, so this leg's contract hashes
+    are expected to change** — the off-leg must reproduce the M2 hashes, the on-leg gets new ones to pin.
+    Pair leg pending.
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not

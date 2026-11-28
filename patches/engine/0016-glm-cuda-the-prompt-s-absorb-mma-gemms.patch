@@ -1,0 +1,461 @@
+From d9e95c75655a029b50818fdba3500f6ee6f81ff3 Mon Sep 17 00:00:00 2001
+From: chai <tsaitomd@gmail.com>
+Date: Tue, 24 Nov 2026 12:41:39 +0900
+Subject: [PATCH] glm cuda: the prompt's absorb-MMA GEMMs (0023-0027, ported as
+ one)
+
+A prompt's absorb step runs one GEMV per row today. These take it to head-batched GEMMs
+(tf_glm_latent_mma_kn/_nk in glm_glue_num.cuh, 128-row buckets), settle the shape test 1.1.9 used,
+add the two-stage packed prompt blocks (glm_mm##B##_128s2), and carry the review: TF_* switches read
+0/false/no/off and 1/true/yes/on (anything else unset), ABSORB_MMA is off when unset like other opt-in
+kernels (the 1104 recipe passes ABSORB_MMA=1 itself), chunks_wide traps when blockDim.x is not
+CHUNK_THREADS, the State.ready ring test refuses a pass a rebase cannot fit before rebasing, and the
+solo pass ring test rebases when the pass fits after the move instead of refusing.
+
+Ported onto 1.3.7 + the 15-patch stack: absorbQ/expandV keep their 1.3.7 signatures (rd roped columns;
+set.prompt reaches mmaRows the way 0026 wants), the gate lives in cuda_latent.zig next to mmaRows,
+0027's cuda_engine kv-room hunk is skipped (that 1.3.0-only allocator does not exist in 1.3.7), and
+0026's RingTooSmall guard is folded into State.ready/readyMtp with the review fix. The sums run in
+mma order instead of the SIMT kernels' fma-and-shuffle order: TF_GLM_ABSORB_MMA=1 vs 0 changes fp32
+rounding (NLL), so the recipe must ship ABSORB_MMA=1 for both ranks and keep it stable per benchmark.
+---
+ zig/kernels/cuda/common/mla.cuh      |   2 +
+ zig/kernels/cuda/glm_glue.cu         |   1 +
+ zig/kernels/cuda/glm_glue_num.cuh    | 160 +++++++++++++++++++++++++++
+ zig/kernels/cuda/glm_mm.cu           |  13 +++
+ zig/src/families/glm/cuda_glue.zig   |  10 ++
+ zig/src/families/glm/cuda_latent.zig |  53 ++++++++-
+ zig/src/families/glm/cuda_mm.zig     |  14 ++-
+ zig/src/families/glm/cuda_state.zig  |  15 ++-
+ 8 files changed, 260 insertions(+), 8 deletions(-)
+ create mode 100644 zig/kernels/cuda/glm_glue_num.cuh
+
+diff --git a/zig/kernels/cuda/common/mla.cuh b/zig/kernels/cuda/common/mla.cuh
+index 57d7634df..ad7177fd2 100644
+--- a/zig/kernels/cuda/common/mla.cuh
++++ b/zig/kernels/cuda/common/mla.cuh
+@@ -108,6 +108,7 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
+                             const int* cnt, float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w,
+                             float scale, int sparse, const int* pt, int64_t pstep, const float* scales = nullptr,
+                             int sw = 1, int sr = 0) {
++  if (blockDim.x != CHUNK_THREADS) __trap();  // UPT and the BF16 warp map (warp * 64) both assume 256
+   static_assert(!(FP8 && RW != 0), "the E4M3 cache holds the latent alone");
+   static_assert(!(SPLIT && FP8), "a split cache holds BF16 rows");
+   static_assert(!(PAGED8 && !FP8), "PAGED8 requires FP8");
+@@ -141,6 +142,7 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
+   }
+   // E4M3 tiles: a thread's eight codes in one 8-byte load, all issued before any is converted; tile + 2 is prefetched.
+   constexpr int UPT = KT * (KW / 8) / CHUNK_THREADS;  // units a thread moves a tile
++  static_assert(KT * (KW / 8) % CHUNK_THREADS == 0, "the 8-byte key split assumes whole units per thread");
+   uint2 raw[FP8 ? UPT : 1];
+   float rsc[FP8 ? UPT : 1];
+   auto load_kv = [&](int tile) {
+diff --git a/zig/kernels/cuda/glm_glue.cu b/zig/kernels/cuda/glm_glue.cu
+index 27ec32eb9..699e64185 100644
+--- a/zig/kernels/cuda/glm_glue.cu
++++ b/zig/kernels/cuda/glm_glue.cu
+@@ -6,6 +6,7 @@
+ #include "glm_glue_router.cuh"
+ #include "glm_glue_latent.cuh"
+ #include "glm_glue_index.cuh"
++#include "glm_glue_num.cuh"
+ #include "glm_glue_bmm.cuh"
+ #include "glm_glue_attn.cuh"
+ #include "glm_index_decode.cuh"
+diff --git a/zig/kernels/cuda/glm_glue_num.cuh b/zig/kernels/cuda/glm_glue_num.cuh
+new file mode 100644
+index 000000000..2a1f8ad42
+--- /dev/null
++++ b/zig/kernels/cuda/glm_glue_num.cuh
+@@ -0,0 +1,160 @@
++// Opt-in prompt kernels that change rounding slightly (each behind a TF_GLM_* flag; the 1104 recipe ships
++// TF_GLM_ABSORB_MMA=1, so that one is on by default there and off in the engine's own defaults):
++//   tf_glm_latent_mma_kn / _nk: absorb_q / expand_v for prompt rows as a head-batched bf16 GEMM on tensor cores
++//     (TF_GLM_ABSORB_MMA=1); fp32 sums in mma order instead of the SIMT kernels' fma-and-shuffle order.
++#pragma once
++
++#include "glm_triton.cuh"
++#include "glm_pdl.cuh"
++
++namespace glm_num {
++
++__device__ __forceinline__ unsigned sm_addr(const void* p) { return static_cast<unsigned>(__cvta_generic_to_shared(p)); }
++__device__ __forceinline__ void cp16z(void* dst, const void* src, bool ok) {
++  asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(sm_addr(dst)), "l"(src), "r"(ok ? 16 : 0));
++}
++__device__ __forceinline__ void commit() { asm volatile("cp.async.commit_group;\n" ::); }
++template <int N>
++__device__ __forceinline__ void wait() {
++  asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
++}
++__device__ __forceinline__ void ldm4(uint32_t* r, const void* p) {
++  asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
++               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
++               : "r"(sm_addr(p)));
++}
++__device__ __forceinline__ void ldm4t(uint32_t* r, const void* p) {
++  asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
++               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
++               : "r"(sm_addr(p)));
++}
++__device__ __forceinline__ void mma_bf16(float* d, const uint32_t* a, uint32_t b0, uint32_t b1) {
++  asm volatile(
++      "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, "
++      "{%0, %1, %2, %3};\n"
++      : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
++      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++}
++
++// Head h's out[r][n] = sum_k x[r][k] B_h[k][n]: x rows `xr` apart (head h at + h * K), out rows `orow` apart (head h at
++// + h * N). B_KN: w [heads][K][N] (absorb's wk); else w [heads][N][K] (expand's wv). 128 x 128 a block of 8 warps
++// (2 x 4, 64 x 32 each), K 32 a stage in STAGES cp.async stages, padded rows (no ldmatrix bank conflicts).
++constexpr int LBM = 128, LBN = 128, LBK = 32, LAP = LBK + 8, LBP = LBN + 8;
++template <bool B_KN>
++struct LatTile {
++  static constexpr int A = LBM * LAP, B = B_KN ? LBK * LBP : LBN * LAP, STAGE = (A + B) * 2;
++};
++
++template <bool B_KN, int STAGES>
++__device__ __forceinline__ void latent_mma(const __nv_bfloat16* x, int64_t xr,
++                                           const __nv_bfloat16* __restrict__ w, __nv_bfloat16* __restrict__ out,
++                                           int64_t orow, int64_t rows, int N, int K) {
++  using T = LatTile<B_KN>;
++  constexpr int MT = 4, NT = 4;
++  extern __shared__ __align__(16) unsigned char lat_smem[];
++  const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, wm = warp >> 2, wn = warp & 3;
++  const int64_t n0 = (int64_t)blockIdx.x * LBN, m0 = (int64_t)blockIdx.y * LBM, h = blockIdx.z;
++  const __nv_bfloat16* xa = x + h * K;
++  const __nv_bfloat16* wb = w + h * (int64_t)K * N;
++  auto sa = [&](int st) { return reinterpret_cast<__nv_bfloat16*>(lat_smem + st * T::STAGE); };
++  auto sb = [&](int st) { return reinterpret_cast<__nv_bfloat16*>(lat_smem + st * T::STAGE) + T::A; };
++  auto load = [&](int st, int kt) {
++    const int k0 = kt * LBK;
++    __nv_bfloat16* a = sa(st);
++    __nv_bfloat16* b = sb(st);
++#pragma unroll
++    for (int c = tid; c < LBM * (LBK / 8); c += 256) {  // 2 a thread
++      const int r = c >> 2, ch = c & 3;
++      const int64_t row = m0 + r;
++      cp16z(a + r * LAP + ch * 8, xa + (row < rows ? row : 0) * xr + k0 + ch * 8, row < rows);
++    }
++    if constexpr (B_KN) {
++#pragma unroll
++      for (int c = tid; c < LBK * (LBN / 8); c += 256) {
++        const int k = c >> 4, ch = c & 15;
++        cp16z(b + k * LBP + ch * 8, wb + (int64_t)(k0 + k) * N + n0 + ch * 8, true);
++      }
++    } else {
++#pragma unroll
++      for (int c = tid; c < LBN * (LBK / 8); c += 256) {
++        const int n = c >> 2, ch = c & 3;
++        cp16z(b + n * LAP + ch * 8, wb + (n0 + n) * K + k0 + ch * 8, true);
++      }
++    }
++  };
++  float acc[MT][NT][4];
++#pragma unroll
++  for (int i = 0; i < MT; ++i)
++#pragma unroll
++    for (int j = 0; j < NT; ++j)
++#pragma unroll
++      for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.0f;
++  const int steps = K / LBK;
++#pragma unroll
++  for (int s = 0; s < STAGES - 1; ++s) {
++    if (s < steps) load(s, s);
++    commit();
++  }
++  for (int kt = 0; kt < steps; ++kt) {
++    wait<STAGES - 2>();
++    __syncthreads();
++    if (kt + STAGES - 1 < steps) load((kt + STAGES - 1) % STAGES, kt + STAGES - 1);
++    commit();
++    const __nv_bfloat16* a = sa(kt % STAGES);
++    const __nv_bfloat16* b = sb(kt % STAGES);
++#pragma unroll
++    for (int ks = 0; ks < LBK / 16; ++ks) {
++      uint32_t af[MT][4], bfr[NT][2];
++#pragma unroll
++      for (int i = 0; i < MT; ++i) ldm4(af[i], a + (wm * 64 + i * 16 + (lane & 15)) * LAP + ks * 16 + (lane >> 4) * 8);
++#pragma unroll
++      for (int j = 0; j < NT; j += 2) {
++        uint32_t r[4];
++        if constexpr (B_KN)
++          ldm4t(r, b + (ks * 16 + (lane & 7) + ((lane >> 3) & 1) * 8) * LBP + wn * 32 + j * 8 + (lane >> 4) * 8);
++        else
++          ldm4(r, b + (wn * 32 + j * 8 + (lane & 7) + (lane >> 4) * 8) * LAP + ks * 16 + ((lane >> 3) & 1) * 8);
++        bfr[j][0] = r[0], bfr[j][1] = r[1], bfr[j + 1][0] = r[2], bfr[j + 1][1] = r[3];
++      }
++#pragma unroll
++      for (int i = 0; i < MT; ++i)
++#pragma unroll
++        for (int j = 0; j < NT; ++j) mma_bf16(acc[i][j], af[i], bfr[j][0], bfr[j][1]);
++    }
++  }
++  wait<0>();
++  const int g = lane >> 2, t = lane & 3;
++  __nv_bfloat16* o = out + h * N;
++#pragma unroll
++  for (int i = 0; i < MT; ++i)
++#pragma unroll
++    for (int hh = 0; hh < 2; ++hh) {
++      const int64_t row = m0 + wm * 64 + i * 16 + g + hh * 8;
++      if (row >= rows) continue;
++#pragma unroll
++      for (int j = 0; j < NT; ++j) {
++        const int64_t col = n0 + wn * 32 + j * 8 + t * 2;
++        *reinterpret_cast<__nv_bfloat162*>(o + row * orow + col) =
++            __floats2bfloat162_rn(acc[i][j][2 * hh], acc[i][j][2 * hh + 1]);
++      }
++    }
++}
++
++}  // namespace glm_num
++
++// absorb_q for prompt rows: qa [rows][heads][512] = q [rows][heads][256] . wk [heads][256][512] (B as [K][N]).
++extern "C" __global__ void __launch_bounds__(256)
++    tf_glm_latent_mma_kn(const __nv_bfloat16* x, int64_t xr, const __nv_bfloat16* w, __nv_bfloat16* out, int64_t orow,
++                         int64_t rows, int n, int k) {
++  glm_pdl::enter();   // a dependent launch: the kernel before it writes x (w is a static weight)
++  glm_num::latent_mma<true, 3>(x, xr, w, out, orow, rows, n, k);
++}
++
++// expand_v for prompt rows: out [rows][heads][256] = o_lat [rows][heads][512] . wv [heads][256][512] (B as [N][K]).
++extern "C" __global__ void __launch_bounds__(256)
++    tf_glm_latent_mma_nk(const __nv_bfloat16* x, int64_t xr, const __nv_bfloat16* w, __nv_bfloat16* out, int64_t orow,
++                         int64_t rows, int n, int k) {
++  glm_pdl::enter();   // a dependent launch: the kernel before it writes x (w is a static weight)
++  glm_num::latent_mma<false, 3>(x, xr, w, out, orow, rows, n, k);
++}
++
+diff --git a/zig/kernels/cuda/glm_mm.cu b/zig/kernels/cuda/glm_mm.cu
+index e0824852a..03fbe81e3 100644
+--- a/zig/kernels/cuda/glm_mm.cu
++++ b/zig/kernels/cuda/glm_mm.cu
+@@ -231,6 +231,19 @@ extern "C" __global__ void glm_mm_reduce(const float* __restrict__ part, void* _
+ }
+ 
+ // one instance a (bits, row bucket): (16, 1 warp row), (32, 1), (64, 2), (128, 2); three stages
++// Packed prompts, two stages (37-41 KB by width, so two blocks fit an SM: 96 slots on a GB10's 48 SMs against the
++// three-stage kernel's 48). Each output's K groups keep their order, so the sums are the three-stage kernels' bit for
++// bit; a 768-row piece is 384 blocks, four waves at two blocks an SM.
++#define GLM_MM_PROMPT2(B)                                                                                              \
++    extern "C" __global__ void __launch_bounds__(256, 2) glm_mm##B##_128s2(const __nv_bfloat16* __restrict__ x,        \
++        long long ldx, const uint32_t* __restrict__ w, const __half* __restrict__ s, void* __restrict__ out,          \
++        float* __restrict__ part, int f32, int M, int N, int K, int SK) {                                              \
++        mm_kernel<B, 128, 2, 2>(x, ldx, w, s, out, part, f32, M, N, K, SK);                                            \
++    }
++GLM_MM_PROMPT2(4)
++GLM_MM_PROMPT2(6)
++GLM_MM_PROMPT2(8)
++
+ #define GLM_MM_ALL(B)                                                                                                  \
+     extern "C" __global__ void __launch_bounds__(128) glm_mm##B##_16(const __nv_bfloat16* __restrict__ x, long long ldx, \
+         const uint32_t* __restrict__ w, const __half* __restrict__ s, void* __restrict__ out, float* __restrict__ part, \
+diff --git a/zig/src/families/glm/cuda_glue.zig b/zig/src/families/glm/cuda_glue.zig
+index 69e5f04ff..134315a41 100644
+--- a/zig/src/families/glm/cuda_glue.zig
++++ b/zig/src/families/glm/cuda_glue.zig
+@@ -61,6 +61,8 @@ pub const Kernels = struct {
+     hc_finish_f32w: cuda.Function,
+     absorb_q: cuda.Function,
+     expand_v: cuda.Function,
++    latent_mma_kn: cuda.Function, // glm_glue_num.cuh: absorb_q on tensor cores (prompt chunks)
++    latent_mma_nk: cuda.Function, // and expand_v
+     lat_write: cuda.Function,
+     lat_write_fp8: cuda.Function,
+     lat_write_fp8_paged: cuda.Function,
+@@ -110,10 +112,18 @@ pub const Kernels = struct {
+         try k.chunks_32_fp8_fused.allowDynamicShared(chunksSmem(32));
+         try k.chunks_16_fp8_paged_fused.allowDynamicShared(chunksSmem(16));
+         try k.chunks_32_fp8_paged_fused.allowDynamicShared(chunksSmem(32));
++        try k.latent_mma_kn.allowDynamicShared(latent_mma_smem[0]);
++        try k.latent_mma_nk.allowDynamicShared(latent_mma_smem[1]);
+         return k;
+     }
+ };
+ 
++/// glm_glue_num.cuh's head-batched prompt GEMMs: dynamic smem their 3 stages need, 3 x LatTile<B_KN>::STAGE of
++/// LBM x (LAP + LBP) bf16. Written out because a .cuh cannot export a constant; changing STAGES or the paddings
++/// there means changing these two numbers here. Too little smem is not caught: cuLaunchKernel only refuses a request
++/// above the device's limit, so the kernel would stage its tiles outside the block's window.
++pub const latent_mma_smem = [2]u32{ 3 * (128 * 40 + 32 * 136) * 2, 3 * (128 * 40 + 128 * 40) * 2 };
++
+ /// An element-wise kernel's launch: a block of 256 columns, `rows` x the blocks to cover `d`.
+ fn rowsLaunch(f: cuda.Function, stream: cuda.Stream, a: *cuda.Args, rows: usize, d: usize) !void {
+     try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(d, 256) }, .block = .{ .x = 256 } }, stream, a);
+diff --git a/zig/src/families/glm/cuda_latent.zig b/zig/src/families/glm/cuda_latent.zig
+index f61f907a7..7e31ce76b 100644
+--- a/zig/src/families/glm/cuda_latent.zig
++++ b/zig/src/families/glm/cuda_latent.zig
+@@ -12,8 +12,8 @@ pub const heads_tile = 16;
+ pub const heads_tile_wide = 32;
+ pub const prompt_rows = 64;
+ pub const prompt_rb = 64;
+-
+-/// The block the chunk kernels launch with (common/mla.cuh's CHUNK_THREADS).
++/// The chunk kernels' block: mla.cuh's CHUNK_THREADS must equal it (its FP8 tile split counts on 256, and the BF16
++/// path's warp map reads 8 warps).
+ pub const chunk_threads = 256;
+ 
+ /// latent.head_block: a rank's 32 heads a program in prompt chunks (each key read once), 16 in decode windows.
+@@ -54,16 +54,60 @@ fn cdiv(a: usize, b: usize) u32 {
+     return @intCast((a + b - 1) / b);
+ }
+ 
+-/// latent.absorb_q (BF16 kv_b): out [rows][heads][lw + rd] = q [rows][heads][d + rd] . wk, fp32; rd roped columns.
++/// latent.absorb_q (BF16 kv_b): out [rows][heads][lw] bf16 = q [rows][heads][d] . wk [heads][d][lw], fp32 sums.
+ pub fn absorbQ(set: glue.Set, stream: cuda.Stream, q: u64, wk: u64, out: u64, rows: usize, heads: usize, d: usize, rd: usize, lw: usize) !void {
+     if (rd != 0) {
+         if (rd != rope_width or d != cuda.mla.glm_nope) return error.LatentShape;
+         return (try roped(set)).absorbQ(stream, q, d + rd, wk, out, lw + rd, rows, heads, d, lw);
+     }
+     if (d != 256 or lw != 512) return error.LatentShape;
++    if (mmaRows(set.prompt, rows, .{ q, wk, out }, heads, lw, d)) return headsMma(set.glue.latent_mma_kn, glue.latent_mma_smem[0], stream, q, heads * d, wk, out, heads * lw, rows, heads, lw, d);
+     try rowBlocks(set.glue.absorb_q, stream, q, wk, out, rows, heads, lw / 32);
+ }
+ 
++/// A prompt pass of at least `prompt_rows` rows (64, a latent tile constant — not a chunk), 16-byte aligned, with n and
++/// k whole tiles: the tensor-core GEMMs. The conditions are 1.1.9's own (`Set.absorb_mma`, i.e. the flag and a prompt
++/// pass, and `rows < prompt_rows`), kept as they are so this build's arithmetic matches that stack. The sums run in mma
++/// order instead of the SIMT kernels' fma-and-shuffle order, so the fp32 rounding differs between the two paths (NLL,
++/// not a bitwise claim). The cost of that 64-row test: a pass under 64 rows — a short prompt, or a prompt-cache suffix
++/// that short — takes SIMT and can differ in the low bits from the same rows computed inside a longer pass.
++fn mmaRows(prompt: bool, rows: usize, ptrs: [3]u64, heads: usize, n: usize, k: usize) bool {
++    if (!prompt or !absorbMma() or rows < prompt_rows) return false;
++    if (n % 128 != 0 or k % 32 != 0) return false;
++    if ((heads * n) % 8 != 0 or (heads * k) % 8 != 0) return false;
++    for (ptrs) |p| if (p % 16 != 0) return false;
++    return true;
++}
++
++/// TF_GLM_ABSORB_MMA, read once (0 unread, 1 off, 2 on) the way cuda_pdl.on() reads TF_GLM_PDL: unset, 0/false/no/off
++/// keep the SIMT kernels; 1/true/yes/on take the tensor-core ones; any other spelling is a mistake and reads as off. Off when unset, like every other opt-in kernel in
++/// this family; the 1104 recipe passes ABSORB_MMA=1 itself (scripts/config.sh), so it loses nothing by that default.
++var absorb_mma_state: std.atomic.Value(u8) = .init(0);
++/// A TF_* switch's spelling: 0/false/no/off and 1/true/yes/on, anything else unset.
++fn onOff(v: []const u8) ?bool {
++    const no = [_][]const u8{ "0", "false", "no", "off" };
++    const yes = [_][]const u8{ "1", "true", "yes", "on" };
++    for (no) |x| if (std.ascii.eqlIgnoreCase(v, x)) return false;
++    for (yes) |x| if (std.ascii.eqlIgnoreCase(v, x)) return true;
++    return null;
++}
++
++fn absorbMma() bool {
++    const v = absorb_mma_state.load(.monotonic);
++    if (v != 0) return v == 2;
++    const on = if (std.c.getenv("TF_GLM_ABSORB_MMA")) |c| onOff(std.mem.span(c)) orelse false else false;
++    absorb_mma_state.store(if (on) 2 else 1, .monotonic);
++    return on;
++}
++
++/// Head h's out [rows][n] at +h*n = x [rows][k] at +h*k by w [heads][k][n]: 128x128 tiles, a z a head.
++fn headsMma(f: cuda.Function, smem: u32, stream: cuda.Stream, x: u64, xr: usize, w: u64, out: u64, orow: usize, rows: usize, heads: usize, n: usize, k: usize) !void {
++    if (n % 128 != 0 or k % 32 != 0 or xr % 8 != 0 or orow % 8 != 0) return error.LatentShape;
++    var a: cuda.Args = .{};
++    inline for (.{ x, @as(i64, @intCast(xr)), w, out, @as(i64, @intCast(orow)), @as(i64, @intCast(rows)), @as(c_int, @intCast(n)), @as(c_int, @intCast(k)) }) |v| a.add(v);
++    try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(n / 128), .y = cdiv(rows, 128), .z = @intCast(heads) }, .block = .{ .x = 256 }, .shared = smem }, stream, &a);
++}
++
+ /// Where rope turns a row's 64 columns: from x + r x_row + h x_head into out + r o_row + h o_head (bf16 elements).
+ pub const RopeRows = cuda.mla.RopeRows;
+ 
+@@ -84,6 +128,7 @@ fn rowBlocks(f: cuda.Function, stream: cuda.Stream, in: u64, w: u64, out: u64, r
+ /// latent.expand_v (BF16 kv_b): out [rows][heads][dv] bf16 = o_lat [rows][heads][lw] . wv [heads][dv][lw].
+ pub fn expandV(set: glue.Set, stream: cuda.Stream, ol: u64, wv: u64, out: u64, rows: usize, heads: usize, dv: usize, lw: usize) !void {
+     if (dv != 256 or lw != 512) return error.LatentShape;
++    if (mmaRows(set.prompt, rows, .{ ol, wv, out }, heads, dv, lw)) return headsMma(set.glue.latent_mma_nk, glue.latent_mma_smem[1], stream, ol, heads * lw, wv, out, heads * dv, rows, heads, dv, lw);
+     try rowBlocks(set.glue.expand_v, stream, ol, wv, out, rows, heads, dv / 16);
+ }
+ 
+@@ -163,7 +208,7 @@ fn chunks(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64,
+         a.add(@as(i64, @intCast(t.ps)));
+     }
+     const shared = if (hb == heads_tile_wide) glue.chunksSmem(heads_tile_wide) else glue.chunksSmem(heads_tile);
+-    try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, hb), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = shared }, stream, &a);
++    try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, hb), .z = @intCast(nch) }, .block = .{ .x = chunk_threads }, .shared = shared }, stream, &a);
+ }
+ 
+ /// latent.sparse_attention: rows with counts > 0 over their selected tokens (i32 [rows][w]); others left alone.
+diff --git a/zig/src/families/glm/cuda_mm.zig b/zig/src/families/glm/cuda_mm.zig
+index d1f8dfe11..653830f43 100644
+--- a/zig/src/families/glm/cuda_mm.zig
++++ b/zig/src/families/glm/cuda_mm.zig
+@@ -41,6 +41,7 @@ pub const Packed = struct {
+ pub const Kernels = struct {
+     by_rows: [4]cuda.Function, // bf16: 16, 32, 64, 128 rows a block
+     packed_rows: [3][4]cuda.Function, // 4, 6 and 8 bits, as by_rows
++    packed_prompt: [3]cuda.Function = undefined, // glm_mm4/6/8_128s2: packed prompts in two stages, two blocks an SM
+     prompt: cuda.Function, // 128-row blocks, row blocks fastest: a prompt's blocks share each weight tile in L2
+     reduce: cuda.Function,
+     tile: cuda.Function,
+@@ -60,6 +61,8 @@ pub const Kernels = struct {
+                 try k.packed_rows[wi][i].allowDynamicShared(sharedBytes(b, bm));
+             }
+             k.tile_packed[wi] = try m.function(std.fmt.comptimePrint("glm_mm_tile{d}", .{b}));
++            k.packed_prompt[wi] = try m.function(std.fmt.comptimePrint("glm_mm{d}_128s2", .{b}));
++            try k.packed_prompt[wi].allowDynamicShared(sharedBytesStages(b, 128, 2));
+         }
+         try k.prompt.allowDynamicShared(smem(128));
+         k.pdl = cuda_pdl.on();
+@@ -79,8 +82,13 @@ fn smem(bm: usize) u32 {
+ 
+ /// A block's shared memory: three stages of `bm` rows of x and a 64-column tile of weights (`bits / 2` words a lane).
+ pub fn sharedBytes(bits: u8, bm: usize) u32 {
++    return sharedBytesStages(bits, bm, 3);
++}
++
++/// The same, at any pipeline depth: the two-stage prompt kernels ask for two.
++pub fn sharedBytesStages(bits: u8, bm: usize, stages: usize) u32 {
+     const wpc: usize = if (bits == 16) 8 else bits / 2;
+-    return @intCast(3 * (bm * 128 + 8 * 32 * wpc * 4 + 128));
++    return @intCast(stages * (bm * 128 + 8 * 32 * wpc * 4 + 128));
+ }
+ 
+ /// K slices fixed by the shape: column tiles times slices reach the target, each slice at least 4 groups of 64.
+@@ -126,7 +134,9 @@ pub fn matmul(k: *const Kernels, s: cuda.Stream, x: u64, ldx: usize, w: Tiled, o
+         const row_blocks: u32 = @intCast((rows + bm - 1) / bm);
+         if (big and wi == 0) {
+             try cuda.launch.launch(k.prompt, .{ .grid = .{ .x = row_blocks, .y = cols }, .block = .{ .x = 256 }, .shared = smem(128), .pdl = k.pdl }, s, &a);
+-        } else { // packed prompts take the 128-row bucket's blocks, one slice
++        } else if (big) { // packed prompts: the 128-row blocks in two stages, two an SM (the three-stage kernels' sums)
++            try cuda.launch.launch(k.packed_prompt[wi - 1], .{ .grid = .{ .x = cols, .y = row_blocks, .z = @intCast(sk) }, .block = .{ .x = 256 }, .shared = sharedBytesStages(w.bits, bm, 2), .pdl = k.pdl }, s, &a);
++        } else { // decode windows: the row buckets, at the shape's split-K slices
+             const f = if (wi == 0) k.by_rows[i] else k.packed_rows[wi - 1][i];
+             try cuda.launch.launch(f, .{ .grid = .{ .x = cols, .y = row_blocks, .z = @intCast(sk) }, .block = .{ .x = if (bm <= 32) 128 else 256 }, .shared = sharedBytes(w.bits, bm), .pdl = k.pdl }, s, &a);
+         }
+diff --git a/zig/src/families/glm/cuda_state.zig b/zig/src/families/glm/cuda_state.zig
+index 050b2f7dc..d7221a4e3 100644
+--- a/zig/src/families/glm/cuda_state.zig
++++ b/zig/src/families/glm/cuda_state.zig
+@@ -573,13 +573,24 @@ pub const State = struct {
+     /// Before a pass of `rows` rows at pos: within capacity, and the index rings holding them (rebased if not).
+     pub fn ready(st: *State, stream: cuda.Stream, rows: usize) !void {
+         if (st.pos + rows > st.capacity) return error.PastCapacity;
+-        if (st.pos + rows > st.base + st.ring_rows) try st.rebase(stream, false);
++        if (st.pos + rows > st.base + st.ring_rows) {
++            // A rebase moves the window to the pool boundary below pos, so what is left is ring_rows - pos % pool: a pass
++            // wider than that cannot fit however far it moves (solo_rows == index_ring leaves no slack), and one that can
++            // fit is rebased first.
++            if (rows > st.ring_rows - st.pos % sparse.pool) return error.RingTooSmall;
++            try st.rebase(stream, false);
++            if (st.pos + rows > st.base + st.ring_rows) return error.RingTooSmall;
++        }
+     }
+ 
+     /// Before the MTP head's pass of `n` rows at mtp_len, likewise for its caches.
+     pub fn readyMtp(st: *State, stream: cuda.Stream, n: usize) !void {
+         if (st.mtp_len + n > st.capacity) return error.PastCapacity;
+-        if (st.mtp_len + n > st.mtp_base + st.ring_rows) try st.rebase(stream, true);
++        if (st.mtp_len + n > st.mtp_base + st.ring_rows) {
++            if (n > st.ring_rows - st.mtp_len % sparse.pool) return error.RingTooSmall;
++            try st.rebase(stream, true);
++            if (st.mtp_len + n > st.mtp_base + st.ring_rows) return error.RingTooSmall;
++        }
+     }
+ 
+     /// Rebase at the earliest pool a rollback may revisit; MTP retains a whole verify window before its cursor.
+-- 
+2.54.0 (Apple Git-157)
+

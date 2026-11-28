@@ -1,10 +1,11 @@
 # Open PRs: what each needs — and the perf chase plan
 
-Status: M0 (#75 pin) and M1 (#80 as patch `0012`) are ported, host-verified and **measured on the pair**
-(leg `tf137-m1`). M2 (#81 as patches `0013`-`0015`) is ported, host-verified and **measured on the pair**
-(leg `tf137-m2`). Chase total so far: prefill +11.4-12.2% over the pre-chase base, contract hashes unchanged
-throughout. Base: `tf137-recipe-port` @ `7e2b52e` (TensorFold `b3366549` + 12
-patches), pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
+Status: M0 (#75 pin), M1 (#80 as `0012`), M2 (#81 as `0013`-`0015`) are ported, host-verified and **measured on
+the pair** (legs `tf137-m1`, `tf137-m2`). Chase total so far: prefill +11.4-12.2% over the pre-chase base,
+contract hashes unchanged throughout. M3 (#83 as `0016`) is ported and host-verified; its pair leg is pending
+(it is the one leg whose `token_sha` contract is *expected* to change: the MMA GEMMs reorder fp32 summation).
+Base: `tf137-recipe-port` @ `612595b` (TensorFold `b3366549` + 15 patches),
+pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
 
 ## Measured on the pair
