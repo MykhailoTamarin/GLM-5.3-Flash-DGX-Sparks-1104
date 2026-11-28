@@ -1,4 +1,4 @@
-From 46788fd0f337def8b29a2723ce7b328e07950bca Mon Sep 17 00:00:00 2001
+From a751a73baa539c3906c6411862e04d0c5be30911 Mon Sep 17 00:00:00 2001
 From: chai <tsaitomd@gmail.com>
 Date: Wed, 25 Nov 2026 11:22:07 +0900
 Subject: [PATCH] glm: the prompt's expert path in one kernel (0030)
@@ -18,14 +18,14 @@ the +1, one compaction copy a chunk, scratch at promptPicksBytes + bytes(top_k))
 counter (diagnostic, not ported) is omitted.
 ---
  zig/glm_exl3_prompt_host.zig            |  69 +++--
- zig/kernels/cuda/exl3_experts.cu        | 129 +++++-----
+ zig/kernels/cuda/exl3_experts.cu        | 127 ++++++----
  zig/kernels/cuda/exl3_prompt.cuh        | 321 ++++++++++++++++++------
  zig/src/cuda/exl3_prompt.zig            |  13 +-
  zig/src/families/glm/cuda_exl3.zig      |  18 +-
  zig/src/families/glm/cuda_exl3_test.zig |   8 +-
  zig/tests/cuda/exl3_prompt_k6_tests.zig |   2 +-
  zig/tests/cuda/glm_exl3_compact.zig     |   2 +-
- 8 files changed, 369 insertions(+), 193 deletions(-)
+ 8 files changed, 384 insertions(+), 176 deletions(-)
 
 diff --git a/zig/glm_exl3_prompt_host.zig b/zig/glm_exl3_prompt_host.zig
 index 8bb686170..a13b7c05f 100644
@@ -159,7 +159,7 @@ index 8bb686170..a13b7c05f 100644
 +    }
  }
 diff --git a/zig/kernels/cuda/exl3_experts.cu b/zig/kernels/cuda/exl3_experts.cu
-index a2a440dbd..d5f378d93 100644
+index a2a440dbd..ee520d5c7 100644
 --- a/zig/kernels/cuda/exl3_experts.cu
 +++ b/zig/kernels/cuda/exl3_experts.cu
 @@ -326,17 +326,12 @@ extern "C" __global__ void tf_exl3_prompt_rotate(const __nv_bfloat16* __restrict
@@ -182,7 +182,7 @@ index a2a440dbd..d5f378d93 100644
  
      __shared__ __align__(16) unsigned char smem_raw[tsmem_bytes<K2>()];   // one buffer for either instantiation
      __shared__ int rows_sh[TPM];
-@@ -347,121 +342,123 @@ __device__ __forceinline__ void prompt_gu(const half* __restrict__ Xg, const hal
+@@ -347,40 +342,38 @@ __device__ __forceinline__ void prompt_gu(const half* __restrict__ Xg, const hal
  extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu(const half* __restrict__ Xg, const half* __restrict__ Xu,
          const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
          const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
@@ -226,28 +226,41 @@ index a2a440dbd..d5f378d93 100644
      const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
 -    float acc[TMT][TNB][4];
 -    tmain<1, TPM, K2>(Xd, Xd, Td, Td, rows_sh, cnt, e, K, D >> 4, cb, 1, reinterpret_cast<half*>(smem_raw), acc);
--    float* Ed = reinterpret_cast<float*>(smem_raw);
--    for (int hf = 0; hf < 2 && hf * TPH < cnt; ++hf) {
--        if (hf) __syncthreads();
--        tspill(Ed, DN_ES, warp * TMT * 16, acc, hf);
--        __syncthreads();
--        for (int i = warp; i < TPH && hf * TPH + i < cnt; i += TNW) {
--            const int p = rows_sh[hf * TPH + i];
--#pragma unroll
--            for (int blk = 0; blk < 2; ++blk) {
--                const int n = cb * 256 + blk * 128 + 4 * lane;
--                float v[4];
--#pragma unroll
--                for (int j = 0; j < 4; ++j) v[j] = Ed[(size_t)i * DN_ES + blk * 128 + 4 * lane + j];
--                fwht128(v, lane);
--                float* o = y + (size_t)p * D + n;
--#pragma unroll
--                for (int j = 0; j < 4; ++j) o[j] = v[j] * HAD_SCALE * __half2float(svh_d[(size_t)e * D + n + j]);
--            }
--        }
--    }
 +
 +// The item's main loop and epilogue compiled for its 8-member column blocks (exl3_prompt.cuh TF_EXL3_PROMPT_NBA).
++template <int K2, int NBA>
++__device__ __forceinline__ void prompt_down_n(const half* __restrict__ Xd, const uint64_t* __restrict__ Td, const half* __restrict__ svh_d,
++        float* __restrict__ y, int K, int D, int ys, int yrow, unsigned char* smem_raw, const int* rows_sh, int cb, int e, int cnt, int warp,
++        int lane) {
++    float acc[TMT][NBA][4];
++    tmain<1, TPM, K2, NBA, 4>(Xd, Xd, Td, Td, rows_sh, e, K, D >> 4, cb, 1, smem_raw, acc);
+     float* Ed = reinterpret_cast<float*>(smem_raw);
+     for (int hf = 0; hf < 2 && hf * TPH < cnt; ++hf) {
+         if (hf) __syncthreads();
+-        tspill(Ed, DN_ES, warp * TMT * 16, acc, hf);
++        tspill<NBA>(Ed, DN_ES, warp * TMT * 16, acc, hf);
+         __syncthreads();
+         for (int i = warp; i < TPH && hf * TPH + i < cnt; i += TNW) {
+             const int p = rows_sh[hf * TPH + i];
+@@ -390,78 +383,114 @@ __device__ __forceinline__ void prompt_down(const half* __restrict__ Xd, const u
+                 float v[4];
+ #pragma unroll
+                 for (int j = 0; j < 4; ++j) v[j] = Ed[(size_t)i * DN_ES + blk * 128 + 4 * lane + j];
+-                fwht128(v, lane);
+-                float* o = y + (size_t)p * D + n;
++                fwht128f(v, lane);
++                // yrow 0: y [pairs][D]; else pair p = row * ys + slot lands in y [rows][yrow][D] (the MoE slot rows, no copy)
++                const size_t at = yrow ? (size_t)(p / ys) * yrow + p % ys : (size_t)p;
++                float o[4];
+ #pragma unroll
+                 for (int j = 0; j < 4; ++j) o[j] = v[j] * HAD_SCALE * __half2float(svh_d[(size_t)e * D + n + j]);
++                // one 16-byte store (y rows and n are 16-byte aligned: Kernels.run checks y)
++                *reinterpret_cast<float4*>(y + at * D + n) = make_float4(o[0], o[1], o[2], o[3]);
+             }
+         }
+     }
+ }
+ 
 +template <int K2>
 +__device__ __forceinline__ void prompt_down(const half* __restrict__ Xd, const uint64_t* __restrict__ Td, const half* __restrict__ svh_d,
 +        float* __restrict__ y, int K, int D, int ys, int yrow, unsigned char* smem_raw, const int* rows_sh, int cb, int e, int cnt, int warp,
@@ -255,8 +268,8 @@ index a2a440dbd..d5f378d93 100644
 +#define TF_EXL3_PROMPT_DN(NBA) prompt_down_n<K2, NBA>(Xd, Td, svh_d, y, K, D, ys, yrow, smem_raw, rows_sh, cb, e, cnt, warp, lane)
 +    TF_EXL3_PROMPT_NBA(cnt, TF_EXL3_PROMPT_DN)
 +#undef TF_EXL3_PROMPT_DN
- }
- 
++}
++
  extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
          const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
 -        float* __restrict__ y, int K, int D, int skip) {
@@ -281,7 +294,6 @@ index a2a440dbd..d5f378d93 100644
 +    TF_EXL3_PROMPT_DOWN_HEAD()
 +    prompt_down<6>(Xd, Td, svh_d, y, K, D, ys, yrow, smem_raw, rows_sh, cb, e, cnt, warp, lane);
  }
-+#undef TF_EXL3_PROMPT_DOWN_HEAD
  
  // Mixed widths (a K2 an expert: full GLM-5.3's EXL3): one launch a width over every item, the others' items left alone.
  template <int K2>
@@ -365,6 +377,7 @@ index a2a440dbd..d5f378d93 100644
 +    TF_EXL3_PROMPT_DOWN_HEAD()
 +    prompt_down<8>(Xd, Td, svh_d, y, K, D, ys, yrow, smem_raw, rows_sh, cb, e, cnt, warp, lane);
  }
++#undef TF_EXL3_PROMPT_DOWN_HEAD
 diff --git a/zig/kernels/cuda/exl3_prompt.cuh b/zig/kernels/cuda/exl3_prompt.cuh
 index cbbf60d12..92476975f 100644
 --- a/zig/kernels/cuda/exl3_prompt.cuh
