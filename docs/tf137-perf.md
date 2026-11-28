@@ -1,9 +1,11 @@
 # Open PRs: what each needs — and the perf chase plan
 
-Status: M0-M5 (#75 pin; #80 as `0012`; #81 as `0013`-`0015`; #83 as `0016`; #86 as `0017`; #61 as `0018`,
-opt-in) are all ported. M0-M4 are **measured on the pair** (legs `tf137-m1`, `tf137-m2`, `tf137-m3-off`,
-`tf137-m3`, `tf137-m4`): prefill +25.4-27.4% over the pre-chase base (1305/1301 -> 1662/1632 tok/s), contract
-hashes unchanged through all five legs. M5 is host-verified; its A/B leg (`PROMPT_WIDE=0` vs `=1`) is pending.
+Status: **the chase is complete.** M0-M5 (#75 pin; #80 as `0012`; #81 as `0013`-`0015`; #83 as `0016`; #86 as
+`0017`; #61 as `0018`, opt-in) are ported and **measured on the pair** — legs `tf137-m1`, `tf137-m2`,
+`tf137-m3-off`, `tf137-m3`, `tf137-m4`, `tf137-m5-off`, `tf137-m5`. Final: prefill +30.9% (6.2K) and +31.1%
+(25K) over the pre-chase base (1305/1301 -> 1708/1706 tok/s), 25K TTFT 85.2 -> 65.0 s, and the greedy
+`token_sha` contract unchanged through all seven measured legs. `PROMPT_WIDE` ships default 0; the on-leg is
+the measured-better configuration (flip in `scripts/config.sh` if wanted).
 Base: `tf137-recipe-port` (TensorFold `b3366549` + 18 patches),
 pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
@@ -108,6 +110,33 @@ Reading:
 - The three contract hashes are unchanged for the **fifth consecutive leg**.
 - **Chase total: prefill +27.4% (6.2K) and +25.4% (25K)** (1305/1301 -> 1662/1632); 25K TTFT 85.2 -> 68.2 s.
   At the 2200 MHz cap the pair now reads 1624-1663 tok/s — inside the README's official 1,601-1,812 band.
+
+The `tf137-m5` legs (2026-11-28) close the chase: patch `0018` (#61, the wide Q8 prefill tile) A/B'd on the
+same `.env` and cap, `PROMPT_WIDE=0` then `=1`. Medians of 3:
+
+| Metric (median of 3) | tf137-m4 (17 patches) | tf137-m5-off (18, tile off) | tf137-m5-on (tile on) | on vs off |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill 6.2K words (~27.5K tok), tok/s | 1662 | 1655 | **1708** | **+3.2%** |
+| Prefill 25K words (~110K tok), tok/s | 1632 | 1623 | **1706** | **+5.1%** |
+| Decode 1/4/8 streams, tok/s | 42.1 / 72.6 / 89.3 | 41.9 / 71.7 / 89.8 | 41.8 / 74.1 / 93.2 | 1-stream parity; 4/8 read higher, inside the base band's spread |
+| Greedy contract `token_sha` | identical | identical | **identical** | unchanged, sixth leg |
+
+Reading:
+
+- **25K words (~110K tokens): +5.1%** — at/above the PR's +4.2% at 64K; 6.2K (~27.5K tokens) +3.2% against
+  +4.3% claimed at 32K. These are the first 1.3.x measurements of this tile (the PR's numbers were from the
+  1.1.9-era recipe); both land at claim.
+- Every prompt pass is a 2048-row pass (the engine's own chunking), so the ≥2048-rows guard fires on every
+  pass — the gain is uniform, matching the table.
+- Decode reads higher on the on-leg (4 streams +3.3%, 8 +3.8%) but the wide tile is prefill-only; those
+  readings sit inside the base band's own spread (8-stream 89.1-93.5 across the chase), so treat as noise —
+  direction only, no claim.
+- The three contract hashes are unchanged for the **sixth consecutive leg**.
+- `PROMPT_WIDE` ships default 0. The on-leg is the measured-better configuration; flipping the default is a
+  serving-default decision left to the operator (one line in `scripts/config.sh`).
+- **Chase final: prefill +30.9% (6.2K) and +31.1% (25K)** (1305/1301 -> 1708/1706); 25K TTFT 85.2 -> 65.0 s.
+  At the 2200 MHz cap the pair reads 1705-1713 tok/s prefill — mid-band of the README's official 1,601-1,812,
+  which was measured on other stacks at 2.4-2.5 GHz.
 
 
 This report covers **all 15 open PRs**: the six chase candidates in the sections below, the other nine under
