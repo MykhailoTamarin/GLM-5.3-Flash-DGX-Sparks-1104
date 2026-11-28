@@ -10,9 +10,11 @@
   - **Re-ported:** `0004`-`0006` (E4M3 latent caches on KV pages, including the paged writer's PDL wait from
     upstream PR #78) -> `0001`-`0004`; `0007` -> `0005`; `0008` -> `0006`; `0009` -> `0007`; `0010` -> `0008`;
     `0011` -> `0009`; `0014` -> `0010` (still needed: `dflash_select.zig` is unchanged upstream); `0015` -> `0011`.
-  - **Default serving unchanged:** `KV=fp8` + `KV_PAGES=on` at TP=2. The E4M3-on-pages path is host-tested; no GPU
-    run on 1.3.7 yet. See `docs/tf137-port.md` for the patch-by-patch decisions, host-test results and open PR
-    triage.
+  - **Default serving unchanged and verified on the pair:** `KV=fp8` + `KV_PAGES=on` at TP=2. The 11-patch image
+    builds and serves (`tensorfold-glm53-spark:c5ae2d15467a`), and `scripts/bench.py` legs on the same pair read
+    prefill ~1305 tok/s and decode 41 (1 stream), 70-75 (4), 89-90 (8) tok/s against the old pin's 1307/42/74-78/90-94
+    — parity within noise at the 2200 MHz clock cap. See `docs/tf137-port.md` for the patch-by-patch decisions,
+    host-test results and open PR triage.
   - **New `scripts/bench.py`:** one leg of cold prefill (6.2K/25K words), decode at 1/4/8 streams and the greedy
     `token_sha` contract, with `Authorization: Bearer` from `TENSORFOLD_API_KEY` (or `.env`), writing
     `docs/speed/bench-<label>.json` for a side-by-side comparison of the old and new pins.

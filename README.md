@@ -340,8 +340,9 @@ upstream in 1.3.7 and are not repeated here; the patch numbers below refer to th
 | 0010 | DFlash2 selector skips candidate ids outside the vocabulary |
 | 0011 | An E4M3 cache's token lists stay positions: the pooled keys' table carries the latent table's logical flag |
 
-Patches 0001–0004 are the only ones that touch the default serving path. They were measured on the old 1.3.0 stack and
-are re-ported here; the re-port is host-tested on macOS but not yet GPU-measured on 1.3.7 (see `docs/tf137-port.md`).
+Patches 0001–0004 are the only ones that touch the default serving path. They are re-ported from the 1.3.0 stack and
+verified on the pair: the 11-patch build applies cleanly and serves, and the pair's benchmark legs (old pin vs
+`b3366549`) are at parity on prefill and decode at the 2200 MHz clock cap (`docs/tf137-port.md` has the table).
 
 ## 4 Sparks (TP=4, experimental)
 

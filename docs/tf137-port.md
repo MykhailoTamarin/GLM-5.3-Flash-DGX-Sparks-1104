@@ -220,11 +220,53 @@ The first `test-glm-fp8-kv-host` run caught a missed signature change in old 000
 
 ## Not runnable on Mac
 
-- `docker build`, `./start.sh`, `./stop.sh`, and any GPU/CUDA execution.
-- `nvcc` compilation of the kernels: the host tests embed the `.cu` sources and use recording calls; no fatbin is
-  produced. The first DGX build is the first real compile of the re-ported kernels.
-- The E4M3-on-pages kernels, NCCL/RoCE, DFlash2 and the recipe's smoke test.
-- `test-server-cpu` was not completed (interrupted); `test-tool-parse-host` covers the tool paths.
+Measured later on the DGX pair (see "GPU check on the pair" below): the Docker build of all 11 patches with nvcc, the
+rank start and the API smoke test all succeeded; prefill and decode were benchmarked on both legs.
+
+Still not run anywhere:
+
+- `./stop.sh`'s full drain path under fault conditions, memguard stop events.
+- The tool-call guard and `THINK_OFF_SPLIT` against a live agent client.
+- The TP=4 launchers (`start-tp4*.sh`): not exercised on 1.3.7; the KV_SHARD removal touched `start-tp4-switchless.sh`.
+
+## GPU check on the pair
+
+First real build of the re-ported kernels (nothing needed nvcc on macOS). On the pair (spark-6b20 head, gx10-abdb
+worker, ConnectX-7 link, GB10 clocks capped at 2200 MHz, `.env` with `PARALLEL=8`, `HEAD=q8`,
+`MEMORY_RESERVE_GIB=6.5`, `L2PF=1`, `MAX_TOKENS=65536`, DFlash2 4-bit):
+
+- `docker build`: 553.9 s, all 11 patches applied in filename order, `tensorfold-native 1.3.7`, image
+  `tensorfold-glm53-spark:c5ae2d15467a`.
+- Start: both ranks up, RoCE all-gather on 2 HCAs, KV pool 4,946 pages = 2,532,352 tokens, loaded in 126.4 s,
+  greedy smoke test passed.
+- Both legs measured with `scripts/bench.py` (fresh random prefill content, fixed decode prompts, greedy,
+  thinking off, 3 trials a point; `docs/speed/bench-*.json`).
+
+| Metric (median of 3) | baseline `81de26f6` + 16 patches (1.3.0) | `b3366549` + 11 patches (1.3.7) |
+| --- | ---: | ---: |
+| Prefill 6.2K words, tok/s | 1307 | 1305 |
+| Prefill 25K words, tok/s | 1311 | 1301 |
+| Decode 1 stream, total tok/s | 42.3 | 41.2 |
+| Decode 4 streams, total tok/s | 74.4-78.1 | 69.7-75.4 |
+| Decode 8 streams, total tok/s | 90.1-93.5 | 89.1-90.4 |
+| Decode TTFT max (4 streams) | 0.60-0.64 s | 0.60-0.64 s |
+
+Reading:
+
+- Prefill is at parity (within trial noise). The old stack's `ABSORB_MMA` prompt GEMMs (open PR #83) are **not**
+  upstream in 1.3.7 and not in this stack, and no prefill loss shows — either the 1.3.0-era +8% did not reproduce at
+  the 2200 MHz cap, or the 1.3.7 prompt path already covers it.
+- Decode is at parity at 1 and 8 streams. The 4-stream leg reads ~5% lower on this run, inside the two runs' combined
+  spread (baseline's own trials span 74.4-78.1, tf137's 69.7-75.4); no regression signal, no gain.
+- Neither leg reproduces the README's official numbers (1,601-1,812 tok/s prefill, 105-106 tok/s at 8 streams): those
+  were measured on an earlier stack and conditions, and both legs today are clock-capped at 2200 MHz. The legs match
+  each other, which is what this re-port had to show.
+- The greedy `token_sha` contract on the tf137 leg recorded `prose=be6b87b2465d`, `code=ee8bd091ff17`,
+  `boundary=46670d94e046` (the baseline leg's contract lines were not captured in the run log; re-run
+  `scripts/bench.py --label tf130-contract` on the old pin to diff them if wanted).
+
+Conclusion: the re-port builds and serves, and the default `KV=fp8` + `KV_PAGES=on` path performs at parity with the
+old pin on the same pair.
 
 ## Open PR triage
 
