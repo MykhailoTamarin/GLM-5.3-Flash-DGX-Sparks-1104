@@ -243,6 +243,15 @@ LEARN_MIN_FREE_GIB="${LEARN_MIN_FREE_GIB:-15}"
 # On the pair it gave +2% at one stream unsharded (2026-11-11) and +2.2-2.7% at one (issue #54), token hashes
 # identical. Both ranks must agree (the fingerprint carries it). 1 (default): on; 0: off.
 L2PF="${L2PF:-1}"
+# TF_GLM_CPUSET: pin every rank's container to the GB10's Cortex-A725 efficiency cores (ashhart/TensorFold#1033
+# runbook, "GB10 CPU pinning for long CUDA runs"). The engine's host threads spin on the hot X925 cores even
+# between requests and soak the adjacent acpitz zones toward the EC's silent hard power-off (journal ends
+# mid-line, pstore empty; the #193-class host-loss reports). pr-75's pair: hottest zone 94 C peaks unpinned,
+# 74 C steady pinned, GPU clocks and tok/s unchanged, 0 host losses since. Detected from cpufreq
+# (efficiency = cpuinfo_max_freq <= 3.0 GHz), so it is a no-op on homogeneous hosts and on macOS; both Sparks
+# are identical GB10s, so the list detected on this host fits the worker too. auto (default): pin when the
+# topology is heterogeneous; none: off.
+TF_GLM_CPUSET="${TF_GLM_CPUSET:-auto}"
 VISION="${VISION:-1}"                            # --vision: images (rank 0's tower)
 VISION_MAX_IMAGES="${VISION_MAX_IMAGES:-50}"     # --vision-max-images: images per request (engine default 4, at most 64)
 # --chat-template: auto = with VISION=1, templates/glm-5.3-flash-vision.jinja (the checkpoint's own template, whose media
