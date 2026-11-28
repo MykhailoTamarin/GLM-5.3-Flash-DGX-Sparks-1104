@@ -1,8 +1,9 @@
 # Open PRs: what each needs — and the perf chase plan
 
 Status: M0 (#75 pin) and M1 (#80 as patch `0012`) are ported, host-verified and **measured on the pair**
-(leg `tf137-m1`, below). M2 (#81 as patches `0013`-`0015`) is ported and host-verified; its pair leg is pending.
-Base: `tf137-recipe-port` @ `7e2b52e` (TensorFold `b3366549` + 12
+(leg `tf137-m1`). M2 (#81 as patches `0013`-`0015`) is ported, host-verified and **measured on the pair**
+(leg `tf137-m2`). Chase total so far: prefill +11.4-12.2% over the pre-chase base, contract hashes unchanged
+throughout. Base: `tf137-recipe-port` @ `7e2b52e` (TensorFold `b3366549` + 12
 patches), pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
 
@@ -32,6 +33,27 @@ Reading:
   (hottest `acpitz` 94 C peaks -> 74 C steady on their pair).
 - 6.2K-word prefill now reads 1404-1433 across trials and 25K reads 1407-1412: tight, cold (cached=0), TTFT
   down ~1.4 s at 6.2K (21.0 -> 19.6 s) and ~6.7 s at 25K (85.2 -> 78.5 s) against the tf137 leg.
+
+The `tf137-m2` leg (2026-11-28) adds patches `0013`-`0015` (#81, the fused prompt-chunk kernel) on the same
+`.env` and cap. Medians of 3 against the `tf137-m1` leg:
+
+| Metric (median of 3) | tf137-m1 (12 patches) | tf137-m2 (15 patches) | Δ | vs pre-chase base |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill 6.2K words, tok/s | 1404 | 1454 | **+3.6%** | **+11.4%** |
+| Prefill 25K words, tok/s | 1412 | 1460 | **+3.4%** | **+12.2%** |
+| Decode 1 stream, total tok/s | 40.2 | 41.0 | parity (noise) | parity |
+| Decode 4 streams, total tok/s | 72.5 | 72.9 | parity | +2.7% |
+| Decode 8 streams, total tok/s | 91.0 | 90.2 | parity | +1.7% |
+| Greedy contract `token_sha` | identical to tf137 | identical | unchanged | unchanged |
+
+Reading:
+
+- Prefill's +3.4-3.6% lands at the top of #81's claimed +2.0-3.2%. The gain is uniform across prompt sizes —
+  expected, since the `fuses()` gate (rows > partials capacity / nch) fires on every prompt-chunk-sized sparse
+  call, not only the huge ones.
+- Decode is parity everywhere, as expected for a prefill-only kernel. TTFT 25K down another ~2.2 s
+  (78.5 -> 76.2 s).
+- The three contract hashes are unchanged for the third consecutive leg.
 
 
 This report covers **all 15 open PRs**: the six chase candidates in the sections below, the other nine under

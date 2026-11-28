@@ -33,7 +33,8 @@
     import lists); `fetch8`/`store8` are now shared templates in `mla.cuh`. Host tests pass: fp8-kv,
     kv-pages, pdl-scan, kv-safety, exl3-prompt; the 15-patch clean apply reproduces the engine tree byte for
     byte. Claimed on a full-clock pair: prefill +2.0-3.2% on top of #80; the `token_sha` contract must not
-    move. Pair leg pending.
+    move. **Measured on the pair (`tf137-m2` leg): prefill +3.4-3.6% (chase total +11.4-12.2%), decode
+    parity, contract hashes unchanged for the third leg.**
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
