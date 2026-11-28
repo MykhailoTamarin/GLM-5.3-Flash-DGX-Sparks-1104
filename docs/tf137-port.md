@@ -17,7 +17,9 @@ The recipe carried 16 engine patches on `81de26f6`. Against clean `v1.3.7`:
 - **2 patches are dropped with KV sharding** (old `0013`, `0016`). `v1.3.7` has no `kv_shard`, no `latPt`/`latPs`
   and no `Caches.shard`; old `0016` exists only to fix sharded latent pages. KV sharding is removed from the recipe
   as unsupported on 1.3.7.
-- **11 patches are re-ported** with sequential numbering `0001`–`0011`.
+- **11 base patches are re-ported** with sequential numbering `0001`–`0011`. The perf chase later added
+  `0012`–`0018` from six upstream PRs (`docs/tf137-perf.md`); this report covers the base port and the
+  pre-chase verification.
 
 The default serving path is unchanged: `KV=fp8`, `KV_PAGES=on`, `TP=2`, `PARALLEL=auto`. The E4M3-on-pages path
 (old `0004`–`0006`) is the critical re-port and is re-ported first.
@@ -178,8 +180,8 @@ order:
 | 0010 | 0014 | pass | pass |
 | 0011 | 0015 | pass | pass |
 
-After applying all 11 patches, `git diff tf137-ported` is empty: the patch series reproduces the re-ported engine
-tree exactly.
+After applying all 11 base patches, `git diff tf137-ported` is empty: the patch series reproduces the re-ported engine
+tree exactly. (The chase's `0012`-`0018` were verified the same way, tree-identical at every milestone.)
 
 `zig fmt --check build.zig zig`: pass.
 
@@ -220,8 +222,9 @@ The first `test-glm-fp8-kv-host` run caught a missed signature change in old 000
 
 ## Not runnable on Mac
 
-Measured later on the DGX pair (see "GPU check on the pair" below): the Docker build of all 11 patches with nvcc, the
-rank start and the API smoke test all succeeded; prefill and decode were benchmarked on both legs.
+Measured later on the DGX pair (see "GPU check on the pair" below): the Docker build of the base 11 patches with nvcc, the
+rank start and the API smoke test all succeeded; prefill and decode were benchmarked on both legs. Each chase
+milestone (`0012`-`0018`) repeated the cycle on the pair — `docs/tf137-perf.md` has every leg.
 
 Still not run anywhere:
 
@@ -235,14 +238,14 @@ First real build of the re-ported kernels (nothing needed nvcc on macOS). On the
 worker, ConnectX-7 link, GB10 clocks capped at 2200 MHz, `.env` with `PARALLEL=8`, `HEAD=q8`,
 `MEMORY_RESERVE_GIB=6.5`, `L2PF=1`, `MAX_TOKENS=65536`, DFlash2 4-bit):
 
-- `docker build`: 553.9 s, all 11 patches applied in filename order, `tensorfold-native 1.3.7`, image
+- `docker build`: 553.9 s, the base 11 patches applied in filename order, `tensorfold-native 1.3.7`, image
   `tensorfold-glm53-spark:c5ae2d15467a`.
 - Start: both ranks up, RoCE all-gather on 2 HCAs, KV pool 4,946 pages = 2,532,352 tokens, loaded in 126.4 s,
   greedy smoke test passed.
 - Both legs measured with `scripts/bench.py` (fresh random prefill content, fixed decode prompts, greedy,
   thinking off, 3 trials a point; `docs/speed/bench-*.json`).
 
-| Metric (median of 3) | baseline `81de26f6` + 16 patches (1.3.0) | `b3366549` + 11 patches (1.3.7) |
+| Metric (median of 3) | baseline `81de26f6` + 16 patches (1.3.0) | `b3366549` + 11 base patches (1.3.7, pre-chase) |
 | --- | ---: | ---: |
 | Prefill 6.2K words, tok/s | 1307 | 1305 |
 | Prefill 25K words, tok/s | 1311 | 1301 |
@@ -266,7 +269,9 @@ Reading:
   `scripts/bench.py --label tf130-contract` on the old pin to diff them if wanted).
 
 Conclusion: the re-port builds and serves, and the default `KV=fp8` + `KV_PAGES=on` path performs at parity with the
-old pin on the same pair.
+old pin on the same pair. The perf chase then took prefill from that parity baseline to **+30.9-31.1%** (1708/1706
+tok/s at the same 2200 MHz cap) with patches `0012`-`0018`, contract hashes unchanged — `docs/tf137-perf.md` has
+every leg.
 
 ## Open PR triage
 
@@ -278,17 +283,17 @@ apply to 1.3.7 directly; the recommendations are about re-porting, not cherry-pi
 
 | PR | Title | v1.3.7 status | Evidence | Recommendation |
 | --- | --- | --- | --- | --- |
-| #86 | glm: the prompt's expert path in one kernel (0030) | not upstream | `TF_EXL3_PROMPT_NBA`/`DN`/`GU` absent; the target files exist in 1.3.7 (`exl3_experts.cu`, `exl3_prompt.cuh`, `cuda_exl3.zig`), so a port is adaptation, not creation | re-port (perf), after #83/#80/#81 |
+| #86 | glm: the prompt's expert path in one kernel (0030) | not upstream | `TF_EXL3_PROMPT_NBA`/`DN`/`GU` absent; the target files exist in 1.3.7 (`exl3_experts.cu`, `exl3_prompt.cuh`, `cuda_exl3.zig`), so a port is adaptation, not creation | **ported as `0017`** (measured +1.7-3.2%) |
 | #85 | glm: draft pairing, no tapped steps (0029) | **already upstream** | `TF_GLM_PAIR_EXPERTS`/`pair_experts` across `cuda_engine.zig`, `cuda_experts.zig`, `cuda_forward.zig`, `cuda_forward_pair.zig`, `cuda_ranks.zig` | drop |
 | #84 | glm cuda: an EXL3 prompt path counter (0028) | not upstream | the `exl3 prompt path:` log line is absent | drop (diagnostic only) |
-| #83 | glm cuda: the prompt's absorb-MMA GEMMs (0023-0027) | not upstream | `TF_GLM_ABSORB_MMA` and `tf_glm_latent_mma_kn/nk` absent; the two-stage packed prompt blocks (0025) absent from `cuda_mm.zig`/`glm_mm.cu` | re-port (perf, top pick); 5 patches, PDL-aware (0024/0026/0027) |
+| #83 | glm cuda: the prompt's absorb-MMA GEMMs (0023-0027) | not upstream | `TF_GLM_ABSORB_MMA` and `tf_glm_latent_mma_kn/nk` absent; the two-stage packed prompt blocks (0025) absent from `cuda_mm.zig`/`glm_mm.cu` | **ported as `0016`** (measured +9.9%/+8.8% gate on/off) |
 | #82 | glm cuda: a prompt chunk takes 4096 rows (0022) | **already upstream** | `cuda_exl3.zig:232 pub const prompt_rows = 4096` (upstream moved the constant from `cuda_state.zig` to `cuda_exl3.zig`) | drop |
-| #81 | glm cuda: the fused prompt-chunk kernel (0019-0021) | not upstream | `tf_glm_chunks_{16,32}{,_fp8,_fp8_paged}_fused` absent; `zig/src/core/contract/` has `dsv41_fused_records.zig` and `lane_fused_records.zig` but no `glm_fused_records.zig` | re-port (perf): kernel + equivalence test + 6 contract records |
-| #80 | glm cuda: the prompt chunk's E4M3 keys load eight bytes at a time (0017) | not upstream | `mla.cuh` FP8 loads stay two bytes: no `ldg8`/`ulonglong` vector loads | re-port (perf, second pick): single-file `mla.cuh` patch |
+| #81 | glm cuda: the fused prompt-chunk kernel (0019-0021) | not upstream | `tf_glm_chunks_{16,32}{,_fp8,_fp8_paged}_fused` absent; `zig/src/core/contract/` has `dsv41_fused_records.zig` and `lane_fused_records.zig` but no `glm_fused_records.zig` | **ported as `0013`-`0015`** (measured +3.4-3.6%) |
+| #80 | glm cuda: the prompt chunk's E4M3 keys load eight bytes at a time (0017) | not upstream | `mla.cuh` FP8 loads stay two bytes: no `ldg8`/`ulonglong` vector loads | **ported as `0012`** (measured +7.6-8.5%) |
 | #78 | glm cuda: `tf_glm_lat_write_fp8_paged` opens with the PDL wait (0018) | **folded into 0001** | clean 1.3.7 has no paged writer at all (it is a downstream function); our re-ported `glm_glue_latent.cuh` opens all four writers with `glm_pdl::enter()` | drop (done) |
 | #76 | GB10 pair: stripe TP traffic over all four RDMA devices (0017-0022) | not upstream | `roce_verbs.zig:4 pub const max_hcas = 2` in 1.3.7; the PR raises it to 4 (6 engine patches + launcher plumbing) | hold: this pair runs 2 HCAs per rank; only useful if a 4-HCA pair appears |
-| #75 | start.sh: pin ranks to GB10 efficiency cores | recipe-only, absent here | our `start.sh` has no cpufreq/taskset pin; the PR pins every rank to the A725 efficiency cluster (detected via `cpuinfo_max_freq <= 3.0 GHz`): acpitz 94 C -> 74 C sustained with no throughput change (backport of ashhart/TensorFold#1033) | re-port (launcher-only; cheapest win given the pair's 2200 MHz thermal cap) |
-| #61 | Add an opt-in 256-row Q8 prefill tile for GB10 (0017) | not upstream | `TF_GLM_PROMPT_WIDE` absent; `TF_GLM_WIDE_EXPERT_TILE` in 1.3.7 is the decode-window tile (#4565), a different setting — no overlap | optional re-port (opt-in knob; its config comment says measured on the pair) |
+| #75 | start.sh: pin ranks to GB10 efficiency cores | recipe-only, absent here | our `start.sh` has no cpufreq/taskset pin; the PR pins every rank to the A725 efficiency cluster (detected via `cpuinfo_max_freq <= 3.0 GHz`): acpitz 94 C -> 74 C sustained with no throughput change (backport of ashhart/TensorFold#1033) | **ported (M0, `TF_GLM_CPUSET`)**; on this pair CPU temperatures dropped |
+| #61 | Add an opt-in 256-row Q8 prefill tile for GB10 (0017) | not upstream | `TF_GLM_PROMPT_WIDE` absent; `TF_GLM_WIDE_EXPERT_TILE` in 1.3.7 is the decode-window tile (#4565), a different setting — no overlap | **ported as `0018`** (A/B: +3.2%/+5.1%); ships on in this recipe |
 | #51 | Add opt-in compact committed snapshots (0017) | not upstream | `TF_GLM_SNAPSHOT_FORMAT` absent; 1.3.7 has `cuda_snapshot_layout.zig`/`cuda_snapshot_pages.zig`, the PR adds `cuda_snapshot_compact.zig` | optional (opt-in disk-size feature; ships its own validation harness) |
 | #45 | RTX stack plus TF_KV_SHARE/KV_SHARD/LEARN (0122-0140) | mostly upstream | `TF_KV_SHARE` in 1.3.7 code (`zig/build/cuda.zig`, `glm_pages_host.zig`, `kv_pool.zig`, ...); `prompt_radix` lookahead present (`rules.lookahead`); learn-conversations present | drop; only `tools/share_gate.py` (0140) may be worth lifting |
 | #40 | Link standalone offline inference validation tools | docs-only | diff is `README.md` (+4 lines) and `docs/offline-validation.md` (+8 lines); no engine patches | drop/wait |
@@ -296,9 +301,10 @@ apply to 1.3.7 directly; the recommendations are about re-porting, not cherry-pi
 
 Re-port shortlist if performance is chased later, in order: **#83** (absorb-MMA prompt GEMMs — the biggest expected
 prefill lever), **#80** (E4M3 8-byte loads — decode), **#81** (fused prompt chunk), **#86** (one-kernel expert path),
-**#61** (opt-in wide prefill tile). **#75** is a launcher-only thermal win with no engine risk. No PR was ported in
-this task, per the brief. The follow-up requirements report lives in `docs/tf137-perf.md` and covers all 15
-open PRs: the six chase candidates in detail, the other nine with status, port cost and trigger.
+**#61** (opt-in wide prefill tile). **#75** is a launcher-only thermal win with no engine risk. *(Update
+2026-11-28: the chase ran — all six are now ported and measured, `docs/tf137-perf.md` has every leg; prefill
++30.9-31.1% over the parity baseline above.)* The follow-up requirements report lives in `docs/tf137-perf.md` and
+covers all 15 open PRs: the six chase candidates in detail, the other nine with status, port cost and trigger.
 
 ## Risks and blockers
 

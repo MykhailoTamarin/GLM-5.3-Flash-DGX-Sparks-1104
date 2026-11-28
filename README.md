@@ -52,19 +52,22 @@ The engine is TensorFold 1.3.7 at commit `b3366549` ([ashhart/TensorFold](https:
 18 patches apply to `b3366549` with no rejects; the image builds on aarch64 for `sm_121` (about 6 minutes) and
 reaches the worker by content; link discovery finds both PCIe twins of the cabled port and the RoCE v2 GID that
 holds each port's own IPv4; NCCL and the engine's RDMA all-gather run over the cable; the full 1,048,576-token window
-serves 8 streams beside a 3.6 GiB prompt cache; greedy replies are byte-stable across every change
+serves 8 streams beside a prompt cache (`PROMPT_CACHE_GIB`, 12 GiB on this pair — sized for one ~460K-token
+session's 2-3 kept marks; `PROMPT_CACHE_MIN_GIB` is the floor); greedy replies are byte-stable across every change
 ([CHANGELOG.md](CHANGELOG.md)); sparkDash's quality suite scores the served template's effort line
 ([The effort line](#the-effort-line)). Image input was checked by a user (issue 8: PNG, and four frames in order); video input
 needs the `WITH_VIDEO=1` image (checked here: a three-colour clip described in order). `W8A8` is stashed on quality.
 
 ## Performance
 
-Served configuration: `PARALLEL=8`, `CONTEXT=1048576`, `KV=fp8` on shared pages, `DENSE=q8`, `HEAD=q8`,
-`ABSORB_MMA=1`, DFlash2 drafts at 4 bits, `MEMORY_RESERVE_GIB=9.5`, image `8c4ca7bd8c39` (105 patches). The complete
-measured record, traps and retractions included, is [docs/speed/RESULTS.md](docs/speed/RESULTS.md).
+Served configuration (this branch, 2026-11-28): `PARALLEL=8`, `CONTEXT=1048576`, `KV=fp8` on shared pages, `DENSE=q8`,
+`HEAD=q8`, `ABSORB_MMA=1`, `PROMPT_WIDE=1`, DFlash2 drafts at 4 bits, `MEMORY_RESERVE_GIB=6.5`,
+`PROMPT_CACHE_GIB=12`, image `tensorfold-glm53-spark:3e84906aa589` (18 patches on `b3366549`, 1.3.7). The complete
+measured record, traps and retractions included, is [docs/speed/RESULTS.md](docs/speed/RESULTS.md); the 1.3.7 re-port
+and the perf chase are [docs/tf137-port.md](docs/tf137-port.md) and [docs/tf137-perf.md](docs/tf137-perf.md).
 
-**Official numbers** (sparkDash, this pair, 2026-11-04). Decode is prose at temperature 0.7 with **thinking on**;
-prefill is a cold prompt of the given size:
+**Official numbers** (sparkDash, this pair, 2026-11-04, on the *previous* engine pin and patch stack — pre-chase).
+Decode is prose at temperature 0.7 with **thinking on**; prefill is a cold prompt of the given size:
 
 | Decode, prose, T=0.7, thinking on | 1 stream | 2 streams | 3 streams | 4 streams |
 | --- | ---: | ---: | ---: | ---: |
@@ -76,6 +79,23 @@ prefill is a cold prompt of the given size:
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | tok/s | 1,601 | 1,688 | 1,767 | 1,801 | 1,812 | 1,778 | 1,708 |
 | TTFT | 2.8 s | 5.1 s | 9.5 s | 18.4 s | 36.4 s | 74.0 s | 153.7 s |
+
+**This branch, measured** (`scripts/bench.py`, 2026-11-28, both engines clock-capped at 2200 MHz, thinking off,
+medians of 3; `docs/tf137-perf.md` has every leg). The chase took prefill from parity with the old pin to **+31%**:
+
+| Metric | old pin (`81de26f6`, 16 patches, 1.3.0) | pre-chase (`b3366549`, 11 patches) | **now (18 patches)** |
+| --- | ---: | ---: | ---: |
+| Prefill 6.2K words (~27.5K tok), tok/s | 1307 | 1305 | **1708** |
+| Prefill 25K words (~110K tok), tok/s | 1311 | 1301 | **1706** |
+| Prefill 25K TTFT, s | 84.1 | 85.2 | **65.0** |
+| Decode 1/4/8 streams, total tok/s | 42.3 / 74.4 / 90.1 | 41.2 / 70.9 / 89.5 | 41.8 / 74.1 / 93.2 |
+| Greedy `token_sha` contract | `be6b87b2…`/`ee8bd091…`/`46670d94…` | identical | **identical (7 legs)** |
+
+The chase legs: M0 CPU pin (recipe PR #75, thermal: hottest `acpitz` 94 C peaks -> 74 C steady), M1 = #80 (8-byte
+E4M3 loads, +7.6-8.5%), M2 = #81 (fused prompt chunk, +3.4-3.6%), M3 = #83 (absorb-MMA GEMMs, +9.9%/+8.8% gate
+on/off), M4 = #86 (one-kernel expert path, +1.7-3.2%), M5 = #61 (wide Q8 tile, +3.2%/+5.1% A/B, now default-on).
+At the cap the pair reads 1705-1713 tok/s prefill — mid-band of the official table above, which was measured on
+other stacks at 2.4-2.5 GHz.
 
 **The lab's harness** (`docs/speed/harness/`, greedy, thinking off, fixed prompts, the client on a third Spark), the
 shape every engine change is gated on:
@@ -207,7 +227,7 @@ default 6.5.
 | `CONTEXT`, `CONTEXT_MAX` | `auto`, `1048576` | See [CONTEXT=auto](#contextauto) |
 | `KV`, `KV_PAGES` | `fp8`, `on` | `--kv-cache`, one shared pool of 512-row pages with `CONTEXT` as one request's cap |
 | `DENSE`, `HEAD` | `q8`, `bf16` | `bf16`, `q8`, `q6` or `q4` for the dense linears and the LM head; the pair's `local.sh` sets `HEAD=q8` |
-| `MEMORY_RESERVE_GIB`, `HOST_CACHE_GIB`, `PROMPT_CACHE_GIB` | `6.5`, `0`, `5` | `PROMPT_CACHE_GIB` is `8` with EXL3 and `4` with `FP8=1` at four Sparks. See [Memory](#memory-on-a-128-gb-unified-spark); the reserve was 12 (the pair ran 9.5) before 2026-11-11 |
+| `MEMORY_RESERVE_GIB`, `HOST_CACHE_GIB`, `PROMPT_CACHE_GIB` | `6.5`, `0`, `5` | This pair runs `PROMPT_CACHE_GIB=12` in `.env` (one ~460K-token session's kept marks are ~3.1 GiB each; 5 GiB evicted them every turn). `PROMPT_CACHE_GIB` is `8` with EXL3 and `4` with `FP8=1` at four Sparks. See [Memory](#memory-on-a-128-gb-unified-spark); the reserve was 12 (the pair ran 9.5) before 2026-11-11 |
 | `LEARN_GIB`, `LEARN_MIN_FREE_GIB` | `0`, `15` | `LEARN_GIB` > 0 keeps the prompt states on disk too, up to that many GiB (`--learn-conversations`); see [Memory](#memory-on-a-128-gb-unified-spark) |
 | `L2PF` | `1` | Prefetches each decode window's next weights into L2 on a side stream (`TF_GLM_L2PF`, built into TensorFold 1.3.0): the next layer's mixer input, this layer's router and KDA's `o_proj`, not the EXL3 routed experts. The engine turns it on by itself on GB10 when unset, so `0` is passed to turn it off. Measured +2% at one stream unsharded and +2.2-2.7% at one (issue #54), token hashes identical. `TF_GLM_L2PF_MB`, `_CTAS`, `_PACE_GBPS` (12, 2, 150) pass through as exported `TF_*` variables |
 | `CACHE_FIRST` | `1` | `1` sets `PROMPT_CACHE_GIB` (required) aside before the streams' windows (`TF_PROMPT_CACHE_FIRST`), so the cap becomes the cache; `0` counts whole windows first and gives the cache what they leave. See [Memory](#memory-on-a-128-gb-unified-spark) |
@@ -218,7 +238,8 @@ default 6.5.
 | `EFFORT_LINE` | `thinking` | The template's `<|system|>Reasoning Effort: Max` line with thinking on only, as TensorFold v0.6.0's recipe wrote it (the served template is written to `.state/chat_template.jinja`); `always` keeps the checkpoint's template, which writes it into every prompt and makes a thinking-off reply reason in its answer. See [The effort line](#the-effort-line) |
 | `EXTRA_EOS` | `<\|assistant\|>` | Tokens that end a reply besides the checkpoint's EOS ids, comma-separated (`TF_EXTRA_EOS`, patch 0007). GLM-5.3 can close a reply with `<\|assistant\|>`, which its `generation_config.json` leaves out; without it the token reaches the reply as text and the model writes a second turn until `MAX_TOKENS`. `none`: the checkpoint's list only |
 | `THINK_OFF_SPLIT` | `0` | With thinking off, a chat reply that writes `</think>` within its first this-many tokens gets the text before it as `reasoning_content` and the rest as `content` (`TF_THINK_OFF_SPLIT`, patch 0007). GLM-5.3 sometimes drafts in its reasoning voice with thinking off; without the split the draft and the marker are the answer. A streamed reply's content waits until the marker, the end or this many tokens. `0`: off |
-| `ABSORB_MMA`, `W8A8` | `1`, `0` | Prompt numerics: `ABSORB_MMA` is free (+8.0%, identical answers); `W8A8` rounds activations and stays off |
+| `ABSORB_MMA`, `W8A8` | `1`, `0` | Prompt numerics: `ABSORB_MMA` is free (+8.0%, identical answers; the 1.3.7 port measured +9.9%/+8.8% gate on/off); `W8A8` rounds activations and stays off |
+| `PROMPT_WIDE` | `1` | The GB10 Q8 wide prefill tile (patch `0018`): +3.2%/+5.1% prefill at ~27.5K/~110K tokens, greedy hashes identical. Upstream ships it opt-in; this recipe ships it on. `0` opts out with no rebuild |
 | `CE_EXCHANGE` | `0` | Needs CUDA IPC between ranks, which two Sparks do not have |
 | `SERVED_NAME`, `SERVE_EXTRA_ARGS`, `TENSORFOLD_API_KEY` | `GLM-5.3-Flash`, empty, unset | The model id clients send; more `serve` flags; a bearer key for every route but `/health`. Requests that send no sampling fields get the checkpoint's `generation_config.json` (temperature 1.0, top_p 0.95) and no `top_k`; the pair's `local.sh` sets `SERVE_EXTRA_ARGS='--top-k 20'`, the old deployment's default (greedy replies unchanged) |
 
@@ -544,8 +565,8 @@ dense and head, DFlash2; greedy, the same harness as the pair's numbers under [P
 | 1 stream, prose / code | 38.4 / 56.6 tok/s | 56.1 / 85.0 tok/s |
 | 4 streams, prose, total | 79-81 tok/s | 115-120 tok/s |
 | 8 streams, prose, total | 105-106 tok/s | 163-166 tok/s |
-| prefill 16K / 64K | ~1,600-1,800 tok/s | 1,752 / 1,889 tok/s |
-| KV pool | 4,098 pages (2.1M tokens) | 16,392 pages (8.4M tokens), 3.6 GiB prompt cache |
+| prefill 16K / 64K | ~1,600-1,800 tok/s (pre-chase; now 1,624-1,713 at the cap, [docs/tf137-perf.md](docs/tf137-perf.md)) | 1,752 / 1,889 tok/s |
+| KV pool | 4,098 pages (2.1M tokens) pre-chase, ~1.35M at `PROMPT_CACHE_GIB=12` | 16,392 pages (8.4M tokens), 3.6 GiB prompt cache |
 
 Rank 0 loads 45.6 GiB; each rank's NCCL connects only to its two neighbours. Greedy replies are repeatable run to
 run and the same with drafts off; they are not the pair's tokens (a different partition rounds differently).

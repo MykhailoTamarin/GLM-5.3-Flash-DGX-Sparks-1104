@@ -156,7 +156,7 @@ that is the cheapest regression check for the whole chase.
 | #81 | prefill +2.0-3.2% (16K/64K, alternated starts) | 3 patches, +494/−57 | #80 below it |
 | #83 | prefill +9.0% (32K, gate on vs off) — largest single lever | 5 patches, +285/−46 | #80 + #81 below it (checked over `0001-0018` + #81 + #82) |
 | #86 | prefill +6.3% (32K; earlier cut +3.8%) | 1 patch, +293/−110 | upstream pairing (`TF_GLM_PAIR_EXPERTS`, already in 1.3.7) |
-| #61 | prefill +3.1-4.3% (4K-64K, measured on the 1.1.9-era recipe; fresh 1.3.x pair numbers pending) | 1 patch, +309/−7, opt-in knob | independent; shares `glm_mm.cu` with #83-0025 |
+| #61 | prefill +3.1-4.3% (4K-64K, measured on the 1.1.9-era recipe) — **now measured on 1.3.7 too: +3.2%/+5.1%** | 1 patch, +309/−7, opt-in knob | independent; shares `glm_mm.cu` with #83-0025 |
 | #75 | no tok/s claim: hottest `acpitz` 94 C peaks -> 74 C steady, 0 host losses in the pinned era | recipe-only, `start.sh` +21 lines | none, no rebuild |
 
 If the engine claims transfer stacked (each was measured with the earlier ones in place), prefill lands around

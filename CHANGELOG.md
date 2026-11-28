@@ -1,7 +1,9 @@
 # Changelog
 
 - **2026-11-28** -- Re-ported the engine patch stack to TensorFold **1.3.7** (`b336654937bfbee9035af9459f77c8d6fc8aebf1`),
-  12 patches:
+  then chased performance with six upstream PRs. **Final: 18 patches** (`0001`-`0018`), prefill **+30.9-31.1%** over
+  the 1.3.7 port's parity baseline (1305/1301 -> 1708/1706 tok/s on the pair, 25K TTFT 85.2 -> 65.0 s), the greedy
+  `token_sha` contract unchanged through all seven measured legs:
   - **Dropped as upstream:** `0001`-`0003` (EXL3 experts at mixed bit widths, the 3-bit prompt kernels and their
     tests) are built into 1.3.7.
   - **Dropped with KV sharding:** `0013` (`KV_SHARD`) and `0016` (sharded latent rows). 1.3.7 has no `kv_shard`,
@@ -10,18 +12,18 @@
   - **Re-ported:** `0004`-`0006` (E4M3 latent caches on KV pages, including the paged writer's PDL wait from
     upstream PR #78) -> `0001`-`0004`; `0007` -> `0005`; `0008` -> `0006`; `0009` -> `0007`; `0010` -> `0008`;
     `0011` -> `0009`; `0014` -> `0010` (still needed: `dflash_select.zig` is unchanged upstream); `0015` -> `0011`.
-  - **Default serving unchanged and verified on the pair:** `KV=fp8` + `KV_PAGES=on` at TP=2. The 11-patch image
-    builds and serves (`tensorfold-glm53-spark:c5ae2d15467a`), and `scripts/bench.py` legs on the same pair read
-    prefill ~1305 tok/s and decode 41 (1 stream), 70-75 (4), 89-90 (8) tok/s against the old pin's 1307/42/74-78/90-94
-    — parity within noise at the 2200 MHz clock cap. See `docs/tf137-port.md` for the patch-by-patch decisions,
+  - **Parity baseline, verified on the pair:** `KV=fp8` + `KV_PAGES=on` at TP=2. The 11-patch image builds and
+    serves (`tensorfold-glm53-spark:c5ae2d15467a`), and `scripts/bench.py` legs on the same pair read prefill
+    ~1305 tok/s and decode 41 (1 stream), 70-75 (4), 89-90 (8) tok/s against the old pin's 1307/42/74-78/90-94 —
+    parity within noise at the 2200 MHz clock cap. See `docs/tf137-port.md` for the patch-by-patch decisions,
     host-test results and open PR triage.
   - **New `scripts/bench.py`:** one leg of cold prefill (6.2K/25K words), decode at 1/4/8 streams and the greedy
     `token_sha` contract, with `Authorization: Bearer` from `TENSORFOLD_API_KEY` (or `.env`), writing
     `docs/speed/bench-<label>.json` for a side-by-side comparison of the old and new pins.
-- **2026-11-28** -- Started the perf chase (`docs/tf137-perf.md` has the plan and the all-15 PR requirements):
   - **M0 (`0001` in start.sh terms, no rebuild):** GB10 efficiency-core pin in `start.sh` (recipe PR #75,
     `TF_GLM_CPUSET=auto|none`): every rank's container pinned to the A725 cluster on heterogeneous hosts —
-    pr-75's pair read `acpitz` 94 C peaks unpinned, 74 C steady pinned, clocks and throughput unchanged.
+    pr-75's pair read `acpitz` 94 C peaks unpinned, 74 C steady pinned, clocks and throughput unchanged. On this
+    pair CPU temperatures dropped too.
   - **M1 (`0012`):** PR #80 ported verbatim (`git am`, author and date preserved): the prompt chunk's E4M3
     keys load eight bytes at a time in `mla.cuh`; applies with zero conflicts on the 11-patch stack; host
     tests `test-glm-pdl-scan`, `test-glm-fp8-kv-host`, `test-glm-kv-pages-host` pass. Claimed on a
@@ -65,6 +67,13 @@
   - **`PROMPT_WIDE` flipped to default 1** after the pair A/B: the measured-better configuration, hashes
     identical, and the tile's numerics claim (accumulation order unchanged) is stronger than `ABSORB_MMA`'s
     (already default 1). `PROMPT_WIDE=0` opts out with no rebuild.
+  - **Prompt-cache sizing on the pair:** the chase's serving notes surfaced a real operational issue — at
+    `PROMPT_CACHE_GIB=5` (the config default), a ~460K-token session's kept marks (~3.1 GiB each, 2-3 a turn)
+    thrash the cache, and each turn evicts what the next turn needs (`prompt_cache_miss_total{reason="evicted"}`),
+    reading as an occasional multi-minute full re-prefill. The pair's `.env` now runs `PROMPT_CACHE_GIB=12`
+    (~4 giant states; the KV pool gives ~155K tokens a GiB). Sized with the snapshot formula
+    (`snapshot.zig:46`, ~6.8 KiB/token on this stack) and the live `prompt_cache_miss_total` counters; revisit
+    if sessions regularly outgrow ~700K tokens (one 1M-token state would not fit even 12).
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
