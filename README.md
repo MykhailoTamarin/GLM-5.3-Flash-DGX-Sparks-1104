@@ -19,7 +19,7 @@
 
 **Engine: TensorFold 1.3.7** (`tensorfold-native --version`), upstream commit
 [`b3366549`](https://github.com/ashhart/TensorFold/commit/b336654937bfbee9035af9459f77c8d6fc8aebf1) plus this recipe's
-16 engine patches (`patches/engine/`).
+17 engine patches (`patches/engine/`).
 
 This recipe serves GLM-5.3-Flash from an EXL3 checkpoint on **two NVIDIA DGX Sparks** (GB10, 128 GB unified memory
 each) at tensor parallel 2, one rank on each Spark, over their ConnectX-7 link. It uses TensorFold's native Zig/CUDA
@@ -49,7 +49,7 @@ The engine is TensorFold 1.3.7 at commit `b3366549` ([ashhart/TensorFold](https:
 
 ## What is checked
 
-16 patches apply to `b3366549` with no rejects; the image builds on aarch64 for `sm_121` (about 6 minutes) and
+17 patches apply to `b3366549` with no rejects; the image builds on aarch64 for `sm_121` (about 6 minutes) and
 reaches the worker by content; link discovery finds both PCIe twins of the cabled port and the RoCE v2 GID that
 holds each port's own IPv4; NCCL and the engine's RDMA all-gather run over the cable; the full 1,048,576-token window
 serves 8 streams beside a 3.6 GiB prompt cache; greedy replies are byte-stable across every change
@@ -326,9 +326,9 @@ and the right answer with thinking on (issue #32). For long-context work, send
 
 ## Engine patches
 
-`patches/engine/` holds 16 patches on TensorFold `b3366549` (1.3.7), applied in filename order at image build. They are
+`patches/engine/` holds 17 patches on TensorFold `b3366549` (1.3.7), applied in filename order at image build. They are
 the downstream-only delta. The EXL3 mixed-width experts and the 3-bit prompt kernels this recipe carried on 1.3.0 are
-upstream in 1.3.7 and are not repeated here; the patch numbers below refer to this 16-patch stack, not the old one.
+upstream in 1.3.7 and are not repeated here; the patch numbers below refer to this 17-patch stack, not the old one.
 
 | Patches | What they do |
 | --- | --- |
@@ -342,11 +342,13 @@ upstream in 1.3.7 and are not repeated here; the patch numbers below refer to th
 | 0012 | The prompt chunk's E4M3 keys load eight bytes at a time (upstream PR #80): one 8-byte load per thread's eight codes, a tile's loads issued before conversion, tile+2 prefetched — same conversion value for value |
 | 0013–0015 | The fused prompt-chunk kernel (upstream PR #81): a sparse call whose partials would not fit the pool runs one block per (row, heads) that walks the row's chunks in order and merges in the kernel (`fusedSame` equivalence test + six contract records). `fetch8`/`store8` became shared templates; a prefill funds one dense pass's partials instead of the sparse term |
 | 0016 | The prompt's absorb-MMA GEMMs (upstream PR #83 as 0023-0027, one patch): `absorb_q`/`expand_v` for prompt rows run head-batched on tensor cores (`glm_glue_num.cuh`), packed prompts take two-stage 128-row blocks, the gate is `TF_GLM_ABSORB_MMA` (off when unset; 0027's 0/false/no/off and 1/true/yes/on spelling), plus the ring-test guard in `State.ready`/`readyMtp` and the `blockDim` trap in `chunks_wide` |
+| 0017 | The prompt's expert path in one kernel (upstream PR #86): the compact fallback's per-item blocks become one launch per prompt chunk — the route rows compact to `top_k` (the shared id never enters the items), the down epilogue takes the pair layout (`ys`/`yrow`) and batches N in `prompt_down_n`, and the main loop compiles per 8-member column block (NBA) |
 
-Patches 0001–0004, 0012–0016 touch the default serving path. 0001–0004 are re-ported from the 1.3.0 stack and
+Patches 0001–0004, 0012–0017 touch the default serving path. 0001–0004 are re-ported from the 1.3.0 stack and
 verified on the pair; 0012 is PR #80 (measured: prefill +7.6-8.5%); 0013–0015 are PR #81 (measured: +3.4-3.6%);
-0016 is PR #83, the largest claimed lever (+9.0% prefill on a full-clock pair). The 16-patch build applies cleanly
-(`docs/tf137-perf.md` has the chase plan and legs; earlier legs in `docs/tf137-port.md`).
+0016 is PR #83 (measured: +9.9%/+8.8% gate on vs off); 0017 is PR #86, measured +6.3% on its author's pair and
+the same restructure upstream as `ashhart/TensorFold#4701` (drop this port if that merges). The 17-patch build
+applies cleanly (`docs/tf137-perf.md` has the chase plan and legs; earlier legs in `docs/tf137-port.md`).
 
 ## 4 Sparks (TP=4, experimental)
 

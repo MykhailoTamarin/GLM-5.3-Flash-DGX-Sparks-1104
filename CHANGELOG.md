@@ -45,6 +45,14 @@
     identical (0025's two-stage blocks are not behind the gate); on-leg +9.9%/+8.8% prefill, hashes still
     unchanged — the mma rounding shift has not flipped any greedy argmax, matching the recipe's own
     2026-11-02 NLL measurement. Chase total +23.4-23.5%.**
+  - **M4 (`0017`):** PR #86 ported (one-kernel prompt expert path). The hardest port: `cuda_exl3.zig` and
+    `exl3_experts.cu` hand-ported against 1.3.7's drift (mixed-width kernels gain the ys/yrow signatures and
+    lose the skip guard; the `TF_EXL3_PROMPT_DOWN_HEAD` macro, inlined upstream, defined here skip-less), the
+    prompt host test and `cuda_exl3_test` re-pinned to the new contract (pairs at `top_k`, no +1 expert, one
+    compaction copy a chunk, `promptPicksBytes` scratch). #84's `notePath` counter (diagnostic) not ported.
+    Host suites pass (exl3-prompt, exl3, fp8-kv, pdl-scan, kv-pages); the 17-patch clean apply reproduces the
+    engine tree byte for byte. Claimed +6.3% 32K prefill; upstream #4701 supersedes it when it merges. Pair
+    leg pending.
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
