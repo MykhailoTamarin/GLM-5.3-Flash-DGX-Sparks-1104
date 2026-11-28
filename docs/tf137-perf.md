@@ -1,11 +1,11 @@
 # Open PRs: what each needs — and the perf chase plan
 
-Status: M0-M3 (#75 pin, #80 as `0012`, #81 as `0013`-`0015`, #83 as `0016`) are ported, host-verified and
-**measured on the pair** (legs `tf137-m1`, `tf137-m2`, `tf137-m3-off`, `tf137-m3`). Chase total: prefill
-+23.4-23.5% over the pre-chase base (1305/1301 -> 1611/1605 tok/s), contract hashes unchanged through all four
-legs. M4 (#86 as `0017`) is ported and host-verified; its pair leg is pending. Remaining: M5 (#61 as `0018`,
-opt-in wide tile, ported last so both `glm_mm.cu` changes stack).
-Base: `tf137-recipe-port` @ `7732e6e` (TensorFold `b3366549` + 16 patches),
+Status: M0-M3 (#75 pin, #80 as `0012`, #81 as `0013`-`0015`, #83 as `0016`) and M4 (#86 as `0017`) are ported,
+host-verified and **measured on the pair** (legs `tf137-m1`, `tf137-m2`, `tf137-m3-off`, `tf137-m3`,
+`tf137-m4`). Chase total: prefill +25.4-27.4% over the pre-chase base (1305/1301 -> 1662/1632 tok/s),
+contract hashes unchanged through all five legs. Remaining: M5 (#61 as `0018`, opt-in wide tile, ported last
+so both `glm_mm.cu` changes stack).
+Base: `tf137-recipe-port` @ `9a9433a` (TensorFold `b3366549` + 17 patches),
 pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
 
@@ -82,6 +82,33 @@ Reading:
 - **Chase total: prefill +23.5% (6.2K) and +23.4% (25K) over the pre-chase base** (1305/1301 -> 1611/1605);
   25K TTFT 85.2 -> 68.7 s. At the 2200 MHz cap the pair now reads 1604-1611 tok/s — at the bottom edge of the
   README's official 1,601-1,812 band, which was measured on earlier stacks and (per pr-75) at 2.4-2.5 GHz.
+
+The `tf137-m4` leg (2026-11-28) adds patch `0017` (#86, the one-kernel prompt expert path) on the same `.env`
+and cap, after one nvcc build failure (the first of the chase: `prompt_down_n`'s renamed template body was
+missing and the `DOWN_HEAD` `#undef` sat before the mixed-width down kernels — both fixed in `9a9433a`).
+Medians of 3:
+
+| Metric (median of 3) | tf137-m3-on (16 patches) | tf137-m4 (17 patches) | Δ | vs pre-chase base |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill 6.2K words (~27.5K tok), tok/s | 1611 | 1662 | **+3.2%** | **+27.4%** |
+| Prefill 25K words (~110K tok), tok/s | 1605 | 1632 | **+1.7%** | **+25.4%** |
+| Decode 1/4/8 streams, tok/s | 42.0 / 73.4 / 92.8 | 42.1 / 72.6 / 89.3 | 1-stream parity; 4 and 8 within spread | parity |
+| Greedy contract `token_sha` | identical to base | identical | unchanged | **unchanged, fifth leg** |
+
+Reading:
+
+- The 6.2K-word prompt (~27.5K tokens) is the closest comparison to #86's 32K-token test point: **+3.2%**
+  against a claimed +6.3%. The PR body itself reports an earlier cut of the same change at +3.8% on the
+  recipe-side stack, so our number is inside the range the PR reports for variations of the change; the
+  +6.3% headline was consecutive windows on its author's stack (base first, not counterbalanced).
+- 25K words (~110K tokens) reads +1.7%: the fused/compact split the patch optimizes is per-chunk work whose
+  share of the pass shrinks as the fixed costs (which #80/#83 target) were already cut in earlier legs.
+- Decode is a prefill-path patch and reads parity: 1-stream up a hair, 4 streams −1.1%, 8 streams −3.8% —
+  all inside the pre-chase base's own 8-stream spread (89.1-93.5), with one 8-stream trial showing an
+  elevated TTFT max (1.48 s vs the usual 1.24-1.27), consistent with a noisy trial rather than a regression.
+- The three contract hashes are unchanged for the **fifth consecutive leg**.
+- **Chase total: prefill +27.4% (6.2K) and +25.4% (25K)** (1305/1301 -> 1662/1632); 25K TTFT 85.2 -> 68.2 s.
+  At the 2200 MHz cap the pair now reads 1624-1663 tok/s — inside the README's official 1,601-1,812 band.
 
 
 This report covers **all 15 open PRs**: the six chase candidates in the sections below, the other nine under

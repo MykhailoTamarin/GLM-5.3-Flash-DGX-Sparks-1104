@@ -51,8 +51,10 @@
     prompt host test and `cuda_exl3_test` re-pinned to the new contract (pairs at `top_k`, no +1 expert, one
     compaction copy a chunk, `promptPicksBytes` scratch). #84's `notePath` counter (diagnostic) not ported.
     Host suites pass (exl3-prompt, exl3, fp8-kv, pdl-scan, kv-pages); the 17-patch clean apply reproduces the
-    engine tree byte for byte. Claimed +6.3% 32K prefill; upstream #4701 supersedes it when it merges. Pair
-    leg pending.
+    engine tree byte for byte. Claimed +6.3% 32K prefill; upstream #4701 supersedes it when it merges.
+    **Measured on the pair (`tf137-m4` leg): +3.2% at ~27.5K tokens (the PR's own earlier cut measured
+    +3.8%), +1.7% at ~110K tokens, decode parity, hashes unchanged for the fifth leg. Chase total
+    +25.4-27.4%; the pair now reads 1624-1663 tok/s prefill, inside the README's official band.**
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
