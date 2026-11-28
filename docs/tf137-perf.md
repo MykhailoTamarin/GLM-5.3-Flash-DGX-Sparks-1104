@@ -1,6 +1,7 @@
 # Open PRs: what each needs — and the perf chase plan
 
-Status: report only, nothing ported yet. Base: `tf137-recipe-port` @ `9b307fd` (TensorFold `b3366549` + 11
+Status: M0 (#75 pin) and M1 (#80 as patch `0012`) are ported and host-verified; their pair legs are pending.
+Base: `tf137-recipe-port` @ `9b307fd` (TensorFold `b3366549` + 11
 patches), pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
 

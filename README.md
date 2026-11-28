@@ -19,7 +19,7 @@
 
 **Engine: TensorFold 1.3.7** (`tensorfold-native --version`), upstream commit
 [`b3366549`](https://github.com/ashhart/TensorFold/commit/b336654937bfbee9035af9459f77c8d6fc8aebf1) plus this recipe's
-11 engine patches (`patches/engine/`).
+12 engine patches (`patches/engine/`).
 
 This recipe serves GLM-5.3-Flash from an EXL3 checkpoint on **two NVIDIA DGX Sparks** (GB10, 128 GB unified memory
 each) at tensor parallel 2, one rank on each Spark, over their ConnectX-7 link. It uses TensorFold's native Zig/CUDA
@@ -49,7 +49,7 @@ The engine is TensorFold 1.3.7 at commit `b3366549` ([ashhart/TensorFold](https:
 
 ## What is checked
 
-11 patches apply to `b3366549` with no rejects; the image builds on aarch64 for `sm_121` (about 6 minutes) and
+12 patches apply to `b3366549` with no rejects; the image builds on aarch64 for `sm_121` (about 6 minutes) and
 reaches the worker by content; link discovery finds both PCIe twins of the cabled port and the RoCE v2 GID that
 holds each port's own IPv4; NCCL and the engine's RDMA all-gather run over the cable; the full 1,048,576-token window
 serves 8 streams beside a 3.6 GiB prompt cache; greedy replies are byte-stable across every change
@@ -326,9 +326,9 @@ and the right answer with thinking on (issue #32). For long-context work, send
 
 ## Engine patches
 
-`patches/engine/` holds 11 patches on TensorFold `b3366549` (1.3.7), applied in filename order at image build. They are
+`patches/engine/` holds 12 patches on TensorFold `b3366549` (1.3.7), applied in filename order at image build. They are
 the downstream-only delta. The EXL3 mixed-width experts and the 3-bit prompt kernels this recipe carried on 1.3.0 are
-upstream in 1.3.7 and are not repeated here; the patch numbers below refer to this 11-patch stack, not the old one.
+upstream in 1.3.7 and are not repeated here; the patch numbers below refer to this 12-patch stack, not the old one.
 
 | Patches | What they do |
 | --- | --- |
@@ -339,10 +339,13 @@ upstream in 1.3.7 and are not repeated here; the patch numbers below refer to th
 | 0008–0009 | `TF_TOOL_CALL_GUARD=1` and per-envelope rejection logging |
 | 0010 | DFlash2 selector skips candidate ids outside the vocabulary |
 | 0011 | An E4M3 cache's token lists stay positions: the pooled keys' table carries the latent table's logical flag |
+| 0012 | The prompt chunk's E4M3 keys load eight bytes at a time (upstream PR #80): one 8-byte load per thread's eight codes, a tile's loads issued before conversion, tile+2 prefetched — same conversion value for value |
 
-Patches 0001–0004 are the only ones that touch the default serving path. They are re-ported from the 1.3.0 stack and
-verified on the pair: the 11-patch build applies cleanly and serves, and the pair's benchmark legs (old pin vs
-`b3366549`) are at parity on prefill and decode at the 2200 MHz clock cap (`docs/tf137-port.md` has the table).
+Patches 0001–0004 and 0012 touch the default serving path. 0001–0004 are re-ported from the 1.3.0 stack and
+verified on the pair; 0012 is PR #80 ported as the first perf-chase step (claimed +6.7% prefill on a full-clock
+pair, decode +1.6-1.9%). The 12-patch build applies cleanly (`docs/tf137-perf.md` has the chase plan; the pair's
+benchmark legs (old pin vs `b3366549`) were at parity on prefill and decode at the 2200 MHz clock cap
+(`docs/tf137-port.md` has the table).
 
 ## 4 Sparks (TP=4, experimental)
 

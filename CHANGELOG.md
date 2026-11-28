@@ -1,7 +1,7 @@
 # Changelog
 
 - **2026-11-28** -- Re-ported the engine patch stack to TensorFold **1.3.7** (`b336654937bfbee9035af9459f77c8d6fc8aebf1`),
-  11 patches:
+  12 patches:
   - **Dropped as upstream:** `0001`-`0003` (EXL3 experts at mixed bit widths, the 3-bit prompt kernels and their
     tests) are built into 1.3.7.
   - **Dropped with KV sharding:** `0013` (`KV_SHARD`) and `0016` (sharded latent rows). 1.3.7 has no `kv_shard`,
@@ -18,6 +18,15 @@
   - **New `scripts/bench.py`:** one leg of cold prefill (6.2K/25K words), decode at 1/4/8 streams and the greedy
     `token_sha` contract, with `Authorization: Bearer` from `TENSORFOLD_API_KEY` (or `.env`), writing
     `docs/speed/bench-<label>.json` for a side-by-side comparison of the old and new pins.
+- **2026-11-28** -- Started the perf chase (`docs/tf137-perf.md` has the plan and the all-15 PR requirements):
+  - **M0 (`0001` in start.sh terms, no rebuild):** GB10 efficiency-core pin in `start.sh` (recipe PR #75,
+    `TF_GLM_CPUSET=auto|none`): every rank's container pinned to the A725 cluster on heterogeneous hosts —
+    pr-75's pair read `acpitz` 94 C peaks unpinned, 74 C steady pinned, clocks and throughput unchanged.
+  - **M1 (`0012`):** PR #80 ported verbatim (`git am`, author and date preserved): the prompt chunk's E4M3
+    keys load eight bytes at a time in `mla.cuh`; applies with zero conflicts on the 11-patch stack; host
+    tests `test-glm-pdl-scan`, `test-glm-fp8-kv-host`, `test-glm-kv-pages-host` pass. Claimed on a
+    full-clock pair: prefill +6.7% (16K/64K), decode +1.6-1.9%; the greedy `token_sha` contract must not
+    move. Pair leg pending.
 
 - **2026-11-21** -- `L2PF` defaults to `1` and is always passed to the ranks: on TensorFold 1.3.0 an unset
   `TF_GLM_L2PF` means on for a GB10 (`cuda_l2pf.zig`), so every 1.3.0 start already prefetched and `L2PF=0` could not
