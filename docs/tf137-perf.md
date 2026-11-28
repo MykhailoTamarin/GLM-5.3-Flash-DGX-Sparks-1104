@@ -1,8 +1,11 @@
-# Perf chase: what the re-port needs
+# Open PRs: what each needs — and the perf chase plan
 
 Status: report only, nothing ported yet. Base: `tf137-recipe-port` @ `9b307fd` (TensorFold `b3366549` + 11
 patches), pair baseline in `docs/tf137-port.md` ("GPU check on the pair"): prefill ~1305 tok/s, decode 41 /
 70-75 / 89-90 tok/s at 1/4/8 streams, both legs clock-capped at 2200 MHz.
+
+This report covers **all 15 open PRs**: the six chase candidates in the sections below, the other nine under
+"The other nine open PRs".
 
 The five engine PRs were each measured by their authors on a GB10 pair at **full clocks (2.4-2.5 GHz)**; our
 pair runs capped at 2200 MHz, so expect their percentages to transfer roughly while the absolute tok/s stays
@@ -23,6 +26,32 @@ that is the cheapest regression check for the whole chase.
 
 If the engine claims transfer stacked (each was measured with the earlier ones in place), prefill lands around
 1305 x 1.3 = ~1700 tok/s on our pair, and decode gains only #80's ~2%.
+
+### What each body actually measured
+
+- **#80** (base = old stack through 0016, then this patch; medians of 3 cold runs per window): prefill 16K
+  1209.2 → 1290.5, 64K 1226.9 → 1309.1, **+6.7%** both; range across four windows +5.5 to +7.6%. Decode
+  prose/code +1.6%/+1.9% and mixed-50K TTFT −6.4% are single runs (direction only). Conversion unchanged
+  value-for-value; the byte-at-a-time path is removed; loads are ordinary (PDL coherence), not `__ldg`; the
+  8-byte loads rely on page strides that are multiples of 8.
+- **#81** (alternated starts, base = through 0018, two pairs): 16K +2.8%/+2.0%, 64K +3.2%/+3.2%; the base
+  side reproduced to 0.05-0.24% between starts. Fused output is byte-identical to `chunks_wide` +
+  `tf_glm_merge` (`fusedSame`, 12 calls, counts 0..2051, 0xff-prefilled output buffers); contract records
+  current on all five SMs at nvcc 13.3.1; the two 32-wide E4M3 forms sit at 248-255 registers/thread. Same
+  pair, unattributed context: the 1.1.9-era recipe reads 1618.6 / 1644.6 tok/s at 16K/64K there.
+- **#83** (the gate ablation, run on the 35-patch branch before the series was cut): 32K cold prefill
+  1557.5 (row GEMVs) → 1697.3 (these GEMMs), **+9.0%**. 0025-0027 claim no separate speed (0025's sums are
+  bit-identical). Series checked over 0001-0018 + #81 + #82: applies, builds, `glm-ref` 26 PASS.
+- **#86**: 32K 1601.4 → 1702.8, **+6.3%** (consecutive windows, base first); an earlier cut on the
+  recipe-side stack read +3.8%. The same restructure is in upstream review as `ashhart/TensorFold#4701` —
+  drop ours when it lands. Expects #85 below it (already upstream in 1.3.7); the 35,941-token greedy hash
+  matches the series baseline.
+- **#61** (1.1.9-era recipe, matched cold requests): +3.1% (4K) / +4.3% (32K) / +4.2% (64K) on TTFT-side
+  throughput; all 22 stock `glm_mm.cu` kernels byte-identical under the recipe's sm_121 flags. **Fresh 1.3.x
+  measurements on a physical pair are still pending** — the least proven of the six.
+- **#75** (thermal, not tok/s): hottest `acpitz` 94 °C peaks → 74 °C steady (89 °C under days-long 95% GPU
+  load); GPU clocks 2.4-2.5 GHz and throughput unchanged; 6 worker losses in 4 days → 0 in the pinned era.
+  Their pair served at 2.4-2.5 GHz pinned — the direct input for our M0 cap decision.
 
 ## Conflict surface (measured, not guessed)
 
@@ -79,6 +108,20 @@ previous leg. `token_sha` must equal the tf137 leg's three hashes at every step.
   `kernel-contract-limits` if the image ships it.
 - **M4 — +#86:** expect ~+4-6% prefill on top.
 - **M5 — +#61:** opt-in A/B (`PROMPT_WIDE=0/1`), same build.
+
+## The other nine open PRs
+
+| PR | What it is | v1.3.7 status | Port cost | Value on this pair | Trigger to port |
+| --- | --- | --- | --- | --- | --- |
+| #76 | Stripe TP traffic over all four RDMA devices: 7 engine patches, each a one-line cap or range bump (`zig/src/fabric/tp/roce_guard.zig`, `roce_multi_guard.zig`, `roce_multi_verbs.zig`, `config.zig` `TF_TP_ROCE_HCAS` `2,1,2` → `4,1,4`) + `start.sh` plumbing so `TF_TP_ROCE_HCA` reaches both ranks (before it, the explicit list reached only the CUDA path and NCCL) | not upstream (`config.zig:123` still `2, 1, 2`) | **near-clean apply**: the four target files have zero drift `81de26f6..b3366549` and zero of our delta | none — this pair runs one CX-7 cable per Spark (startup: 2 HCAs, 2 stripes a peer); the PR needs two cables (4 RDMA devices) | a second CX-7 cable per Spark, or a 4-rank pair |
+| #51 | Opt-in compact committed snapshots: `TF_GLM_SNAPSHOT_FORMAT=committed` saves only each KDA layer's active FP32 recurrent bank, omits replay scratch; limited to unsharded TP2 in-memory snapshots; joins the rank fingerprint; ships an admission test and a `docs/speed/compact-snapshots/` harness | not upstream (`TF_GLM_SNAPSHOT_FORMAT` absent; 1.3.7 has `cuda_snapshot_layout/pages.zig`, the PR adds `cuda_snapshot_compact.zig`) | 1 patch +474/−6, host-side only; overlaps our 0002's `cuda_snapshot_layout.zig`/`glm_snapshot_host.zig` delta → moderate adaptation | snapshot disk size, not tok/s; opt-in (`legacy` stays default) | snapshot disk footprint becomes a pain on the pair |
+| #45 | The experiment stack: 140 patch files, ~45.6K added lines — KV_SHARE/prompt_radix/learn/KV_SHARD + `tools/share_gate.py` (0140) | **mostly upstream**: `TF_KV_SHARE`, radix lookahead and learn-conversations are in 1.3.7 code; the KV_SHARD parts were deliberately dropped from our port | porting it back contradicts that decision; the one standalone piece is `tools/share_gate.py` (served exactness gate for kept-state changes, ~0 GPU cost) | kept-state exactness gating for TF_KV_SHARE experiments | only if we run TF_KV_SHARE/learn experiments and want the gate |
+| #40 | Offline-validation docs: README entry + `docs/offline-validation.md` (+12 lines total); the tools moved to a standalone repo (`inference-validation-tools`) | docs-only | none | none | none |
+| #11 | `TF_GLM_FILL_SLICE_MS`: a 4,096-row prompt chunk runs ~200 ms layer-slices between decode rounds instead of one atomic ~2.5 s step — in-engine fix for decode stalls under concurrent agentic load (solo benchmarks never show it) | not upstream (`TF_GLM_FILL_SLICE_MS` absent) | 1 patch +788/−50 (`cuda_engine/forward/follow/lanes/native` + tests); `cuda_engine.zig` drifted 123 lines upstream, our stack touches `cuda_lanes`/`cuda_native` → the largest adaptation of the nine | decode-latency fairness while long prompts fill; nothing solo | measured decode stalls during real multi-agent use that `PREFILL_SHARE`/`PREFILL_BUDGET` (recipe-level) do not fix |
+| #84 | Two counters logging the EXL3 prompt-kernel vs compact-fallback split every 256 calls | not upstream | 1 patch +12 lines, one file | diagnostics only | while validating #86's port (reads the split out of the run log) |
+| #85 | Draft pairing without tapped steps (DFlash2 + prompt-pair path together) | **already upstream** (`TF_GLM_PAIR_EXPERTS` in `cuda_engine/experts/forward/forward_pair/ranks.zig`) | none — and #86's dependency on it is already satisfied by 1.3.7 | in 1.3.7 already | — |
+| #82 | Prompt chunk 2048 → 4096 rows | **already upstream** (`cuda_exl3.zig:232 prompt_rows = 4096`) | none | in 1.3.7 already; its body's measurement (32K: 1353.0 → 1422.9, **+5.2%**, on the fused stack) is part of why 1.3.7's prefill is where it is, and its partials note (`min(4096,512) == min(2048,512)`) is what #81's funding change builds on | — |
+| #78 | PDL wait in `tf_glm_lat_write_fp8_paged` (+1 line) | **folded into our 0001** (all four paged writers open with `glm_pdl::enter()`) | none | done | — |
 
 ## Risks
 
