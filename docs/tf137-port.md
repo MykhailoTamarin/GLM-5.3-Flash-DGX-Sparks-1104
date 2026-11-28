@@ -297,7 +297,7 @@ apply to 1.3.7 directly; the recommendations are about re-porting, not cherry-pi
 Re-port shortlist if performance is chased later, in order: **#83** (absorb-MMA prompt GEMMs — the biggest expected
 prefill lever), **#80** (E4M3 8-byte loads — decode), **#81** (fused prompt chunk), **#86** (one-kernel expert path),
 **#61** (opt-in wide prefill tile). **#75** is a launcher-only thermal win with no engine risk. No PR was ported in
-this task, per the brief.
+this task, per the brief. The follow-up requirements report for chasing these lives in `docs/tf137-perf.md`.
 
 ## Risks and blockers
 
